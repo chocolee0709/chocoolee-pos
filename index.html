@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261130-1957 */window.__BUILD_VERSION="20261130-1957";</script>
+  <script>/* __BUILD_VERSION__:20261130-2104 */window.__BUILD_VERSION="20261130-2104";</script>
 </head>
 <body>
 
@@ -1578,6 +1578,37 @@ function bundleStock(bundle, stocks, products) {
   return limit;
 }
 
+// 這個組合已經賣掉幾組（從訂單數，訂單才是真帳）
+function bundleSold(bundleId, orders) {
+  var n = 0;
+  (orders || []).forEach(function(o){
+    if (!o || o.status !== "paid" || !o.cartSnapshot) return;
+    o.cartSnapshot.forEach(function(it){
+      if (it && it.isBundle && String(it.bundleId) === String(bundleId)) {
+        n += Number(it.qty) || 1;
+      }
+    });
+  });
+  return n;
+}
+
+// 實際還能賣幾組：成分做得出來的數量、跟限量還剩的額度，取小的那個
+// 回傳 {left, byStock, byLimit, sold, limit}；left 為 null 代表不受任何限制
+function bundleAvail(bundle, stocks, products, orders) {
+  var byStock = bundleStock(bundle, stocks, products);
+  var limit   = Number(bundle && bundle.limitQty) || 0;
+  var sold    = limit > 0 ? bundleSold(bundle.id, orders) : 0;
+  var byLimit = limit > 0 ? Math.max(0, limit - sold) : null;
+
+  var left;
+  if (byStock === null && byLimit === null) left = null;
+  else if (byStock === null) left = byLimit;
+  else if (byLimit === null) left = byStock;
+  else left = Math.min(byStock, byLimit);
+
+  return { left: left, byStock: byStock, byLimit: byLimit, sold: sold, limit: limit };
+}
+
 // 把一筆購物車明細展開成「要實際扣庫存的品項」
 // 一般商品回傳自己；組合回傳它的成分（數量already乘上組合的份數）
 function expandForStock(line) {
@@ -2749,7 +2780,7 @@ function CatalogPanel(props) {
         </div>
       )}
 
-      {catTab === "bundle" ? <BundleManager products={products} stocks={stocks}
+      {catTab === "bundle" ? <BundleManager products={products} stocks={stocks} orders={props.orders||[]}
         bundles={props.bundles||[]} setBundles={props.setBundles}
         autoNew={autoNewBundle} onAutoNewDone={function(){ setAutoNewBundle(false); }}
         storeList={props.storeList||[]} currentStore={props.currentStore}/> :
@@ -3682,6 +3713,7 @@ function BundleManager(props) {
   var bundles  = props.bundles  || [];
   var setBundles = props.setBundles || function(){};
   var stocks   = props.stocks || {};
+  var orders   = props.orders || [];
   var ed = useState(null); var editing = ed[0], setEditing = ed[1];
 
   var productById = {};
@@ -3783,19 +3815,34 @@ function BundleManager(props) {
                     <span style={{fontSize:11,color:"#9a7a4a",background:"#fffcf4",
                       borderRadius:6,padding:"4px 8px"}}>{typeLabel}</span>
                     {(function(){
-                      var canMake = bundleStock(b, stocks, products);
-                      if (canMake === null) return null;
-                      var sold = canMake <= 0;
+                      var av = bundleAvail(b, stocks, products, orders);
+                      if (av.left === null) return null;
+                      var out = av.left <= 0;
+                      // 卡在哪個條件上，講清楚比較好判斷要補貨還是加量
+                      var why = "";
+                      if (out) {
+                        why = (av.byLimit !== null && av.byLimit <= 0) ? "（限量售完）" : "（成分缺貨）";
+                      }
                       return (
                         <span style={{fontSize:11,fontWeight:700,borderRadius:6,padding:"4px 8px",
-                          background: sold ? "#fdecea" : "#eef6ef",
-                          color: sold ? "#b3261e" : "#3a7a30"}}>
-                          {sold ? "售完" : "可做 " + canMake + " 組"}
+                          background: out ? "#fdecea" : "#eef6ef",
+                          color: out ? "#b3261e" : "#3a7a30"}}>
+                          {out ? "售完" + why : "還能賣 " + av.left + " 組"}
                         </span>
                       );
                     })()}
                     {(function(){
-                      var canMake = bundleStock(b, stocks, products);
+                      var av = bundleAvail(b, stocks, products, orders);
+                      if (!av.limit) return null;
+                      return (
+                        <span style={{fontSize:11,borderRadius:6,padding:"4px 8px",
+                          background:"#f4f0fa",color:"#6a4a9a",fontWeight:700}}>
+                          限量 {av.limit}　已售 {av.sold}
+                        </span>
+                      );
+                    })()}
+                    {(function(){
+                      var canMake = bundleAvail(b, stocks, products, orders).left;
                       if (canMake === null || canMake > 0 || b.active === false) return null;
                       return (
                         <button onClick={function(){
@@ -3990,6 +4037,16 @@ function BundleEditor(props) {
             <label style={lbl}>組合售價</label>
             <input style={inp} type="number" value={b.price}
               onChange={function(e){ up({price: Number(e.target.value)||0}); }}/>
+          </div>
+          <div>
+            <label style={lbl}>限量組數（選填）</label>
+            <input style={inp} type="number" min="0" value={b.limitQty||""}
+              placeholder="不填＝不限量，只看成分庫存"
+              onChange={function(e){ up({limitQty: Number(e.target.value)||0}); }}/>
+            <div style={{fontSize:10,color:"#9a968e",marginTop:3,lineHeight:1.6}}>
+              填了之後，賣滿這個數量就自動售完，即使成分還有庫存。
+              已經賣掉幾組是從訂單算的，改這個數字不會把已售的歸零。
+            </div>
           </div>
           <div>
             <label style={lbl}>報表歸類</label>
@@ -14109,6 +14166,20 @@ function POSSystem() {
   }
 
   function addBundleToCart(b, chosen) {
+    // 限量把關：畫面上的磚塊可能停了一陣子沒重算，
+    // 而且購物車裡已經放的也要一起算，不然同一單可以重複加到超賣。
+    var av = bundleAvail(b, sharedStocks, sharedProducts, orders);
+    if (av.byLimit !== null) {
+      var inCart = cart.reduce(function(n, i){
+        return n + ((i && i.isBundle && String(i.bundleId) === String(b.id)) ? (Number(i.qty)||1) : 0);
+      }, 0);
+      if (inCart >= av.byLimit) {
+        alert(b.name + " 限量 " + av.limit + " 組，已售 " + av.sold + " 組"
+            + (inCart > 0 ? "，這張單已經放了 " + inCart + " 組" : "")
+            + "。\n\n沒有剩餘額度了。");
+        return;
+      }
+    }
     var comps = [];
     (b.fixedItems||[]).forEach(function(f){
       var p = productById[String(f.id)];
@@ -14932,12 +15003,18 @@ function POSSystem() {
               {/* 組合商品：跟著分類顯示，排在該分類的商品前面 */}
               {visibleBundles.map(function(b){
                 var needPick = !!(b.choice && b.choice.count > 0);
-                var canMake  = bundleStock(b, sharedStocks, sharedProducts);
+                var av       = bundleAvail(b, sharedStocks, sharedProducts, orders);
+                var canMake  = av.left;
                 var sold     = (canMake !== null && canMake <= 0);
+                var soldWhy  = sold
+                  ? ((av.byLimit !== null && av.byLimit <= 0)
+                      ? b.name + " 是限量 " + av.limit + " 組，已經賣完了。\n\n要繼續賣的話請到「組合商品」把限量數字調高，或清空改成不限量。"
+                      : b.name + " 的成分已經沒有庫存了，做不出來。\n\n要繼續賣的話請先補貨，或到「組合商品」把它停用。")
+                  : "";
                 return (
                   <button key={b.id}
                     onClick={function(){
-                      if (sold) { alert(b.name + " 的成分已經沒有庫存了，做不出來。\n\n要繼續賣的話請先補貨，或到「組合商品」把它停用。"); return; }
+                      if (sold) { alert(soldWhy); return; }
                       startBundle(b);
                     }}
                     style={{background: sold ? "#f6f5f2" : "#fffcf4",
@@ -15301,7 +15378,7 @@ function POSSystem() {
         {/* ════ 商品 / 庫存 / 訂單 / 會員 ════ */}
         {activeTab !== "pos" && (
           <div style={{flex:1,overflow:"hidden",padding:"16px 20px",display:"flex",flexDirection:"column"}}>
-            {activeTab==="catalog"   && <CatalogPanel products={sharedProducts} setSharedProducts={saveProducts} currentStaff={currentStaff} isManager={isManager} sharedStocks={sharedStocks} setSharedStocks={saveStocks} sharedStockLog={storeStockLog} sharedAddLog={sharedAddLog} currentStore={currentStore} storeList={storeList} purchases={purchases} bundles={bundles} setBundles={saveBundles}
+            {activeTab==="catalog"   && <CatalogPanel products={sharedProducts} setSharedProducts={saveProducts} currentStaff={currentStaff} isManager={isManager} sharedStocks={sharedStocks} setSharedStocks={saveStocks} sharedStockLog={storeStockLog} sharedAddLog={sharedAddLog} currentStore={currentStore} storeList={storeList} purchases={purchases} bundles={bundles} setBundles={saveBundles} orders={orders}
               onOpenAudit={function(){ setShowAudit(true); }}/>}
             {activeTab==="orders"    && <OrdersDrawer orders={storeOrders} setOrders={saveOrders} setSharedStocks={saveStocks} sharedStocks={sharedStocks} sharedAddLog={sharedAddLog}/>}
             {activeTab==="members"   && <MembersDrawer members={members} setMembers={saveMembers} currentStore={currentStore} storeList={storeList} orders={storeOrders}/>}
