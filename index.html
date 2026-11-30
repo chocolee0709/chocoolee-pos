@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261130-2152 */window.__BUILD_VERSION="20261130-2152";</script>
+  <script>/* __BUILD_VERSION__:20261130-2203 */window.__BUILD_VERSION="20261130-2203";</script>
 </head>
 <body>
 
@@ -5288,6 +5288,35 @@ function MembersDrawer(props) {
     alert("已重算 " + changes.length + " 位會員的累積消費。");
   }
 
+  // 從目前載入的訂單數每位會員實際有幾筆，用來跟存起來的次數對照。
+  // 存的數字是結帳時累加的；訂單筆數是當下算的。兩者不一樣就表示
+  // 有些消費沒累加到（舊資料、或當時沒 key 電話）。
+  var orderCountById = useMemo(function(){
+    var cnt = {};
+    (allOrders||[]).forEach(function(o){
+      if (!o || o.status !== "paid") return;
+      var hit = null;
+      if (o.memberId !== undefined && o.memberId !== null) {
+        hit = members.filter(function(m){ return String(m.id) === String(o.memberId); })[0];
+      }
+      if (!hit && o.phone) {
+        var op = digits(o.phone);
+        if (op.length >= 8) {
+          hit = members.filter(function(m){
+            var mp = digits(m.phone);
+            return mp && (mp === op || mp.endsWith(op) || op.endsWith(mp));
+          })[0];
+        }
+      }
+      if (!hit && o.member && o.member !== "—") {
+        hit = members.filter(function(m){ return m.name === o.member; })[0];
+      }
+      if (!hit) return;
+      cnt[String(hit.id)] = (cnt[String(hit.id)] || 0) + 1;
+    });
+    return cnt;
+  }, [allOrders, members]);
+
   var data = members.filter(function(m){ return m.name.indexOf(q)>=0 || m.phone.indexOf(q)>=0; });
   if (onlyBirthday) data = data.filter(function(m){ return isBirthdayMonth(m.birthday); });
   var birthdayCount = members.filter(function(m){ return isBirthdayMonth(m.birthday); }).length;
@@ -5708,7 +5737,22 @@ function MembersDrawer(props) {
                 <div style={{display:"flex",gap:14,flexWrap:"wrap"}}>
                   <div><div style={{fontSize:10,color:"#9a968e"}}>點數</div><div style={{fontSize:13,color:"#b8910a",fontWeight:700}}>{points.toLocaleString()}</div></div>
                   <div><div style={{fontSize:10,color:"#9a968e"}}>累積消費</div><div style={{fontSize:13,color:"#2a2520",fontWeight:700}}>${m.spent.toLocaleString()}</div></div>
-                  <div><div style={{fontSize:10,color:"#9a968e"}}>消費次數</div><div style={{fontSize:13,color:"#2a2520",fontWeight:700}}>{m.visits||0} 次</div></div>
+                  <div>
+                    <div style={{fontSize:10,color:"#9a968e"}}>消費次數</div>
+                    <div style={{fontSize:13,color:"#2a2520",fontWeight:700}}>
+                      {m.visits||0} 次
+                      {(function(){
+                        var oc = orderCountById[String(m.id)] || 0;
+                        if (oc === (Number(m.visits)||0)) return null;
+                        return (
+                          <span style={{fontSize:10,fontWeight:400,color:"#b8910a",marginLeft:4}}
+                            title={"目前載入的訂單裡查到 " + oc + " 筆。跟左邊數字不一樣，按「⟳ 重算消費」可以對齊。"}>
+                            （訂單 {oc}）
+                          </span>
+                        );
+                      })()}
+                    </div>
+                  </div>
                   <div><div style={{fontSize:10,color:"#9a968e"}}>大額次數</div><div style={{fontSize:13,color:"#2a2520",fontWeight:600}}>{m.highCount||0} 次</div></div>
                 </div>
                 {next && <div style={{marginTop:6,fontSize:10,color:"#aaA69e"}}>{next}</div>}
