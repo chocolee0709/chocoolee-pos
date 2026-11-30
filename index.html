@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261130-2104 */window.__BUILD_VERSION="20261130-2104";</script>
+  <script>/* __BUILD_VERSION__:20261130-2152 */window.__BUILD_VERSION="20261130-2152";</script>
 </head>
 <body>
 
@@ -77,6 +77,7 @@
   </div>
 
 <script>
+(function(){ try { window.__NOSYNC = /[?&]nosync\b/.test(location.search); } catch(e) { window.__NOSYNC = false; } })();
 
 
   var FB      = "https://chocoolee-pos-default-rtdb.firebaseio.com";
@@ -577,6 +578,13 @@
   }
 
   window.loadFromFirebase = function(callback) {
+    // 救援模式：網址加 ?nosync 開啟時完全不碰雲端，
+    // 讓還沒同步的裝置可以把本機舊資料匯出來。
+    if (window.__NOSYNC) {
+      showToast("🛟 救援模式：只用本機資料，不連雲端", true);
+      if (callback) callback(false);
+      return;
+    }
     showToast("⏳ 正在從雲端載入資料...");
     fetchAllFromFirebase(function(ok){
       if (ok) showToast("☁️ 雲端資料載入完成");
@@ -586,6 +594,7 @@
   };
 
   window.pushToFirebase = function(key, value) {
+    if (window.__NOSYNC) return;   // 救援模式不准寫雲端，免得把舊資料推回去
     // 所有資料立即推送（0ms）— 確保按下儲存後馬上同步到 Firebase
     // saveData 只在使用者按下儲存/送出時呼叫，不會有 typing 時連續觸發的問題
     var delay = 0;
@@ -883,6 +892,7 @@
     doMerge(3);
   };
   function startSSE() {
+    if (window.__NOSYNC) return;   // 救援模式不做任何自動同步
     // 不用 SSE，改用輕量輪詢：只拉庫存與異動明細兩個節點，
     // 不動商品／訂單／採購單，避免以前整包下載造成的覆蓋問題。
     startStockSync();
@@ -5139,7 +5149,7 @@ var INIT_MEMBERS = [
   {id:2,name:"王大明",phone:"0987-654-321",email:"ming@example.com",spent:7200,highCount:0,note:"",joinDate:"2024-08-20"},
   {id:3,name:"林雅琪",phone:"0935-111-222",email:"yachi@example.com",spent:62500,highCount:3,note:"常買帽子",joinDate:"2023-11-01"}
 ];
-var EMPTY_FORM = {name:"",phone:"",email:"",birthday:"",address:"",spent:0,highCount:0,note:""};
+var EMPTY_FORM = {name:"",phone:"",email:"",birthday:"",address:"",spent:0,openingSpent:0,visits:0,openingVisits:0,highCount:0,note:""};
 
 function MembersDrawer(props) {
 
@@ -5163,6 +5173,21 @@ function MembersDrawer(props) {
     var paid = allOrders.filter(function(o){ return o && o.status === "paid"; });
     if (!paid.length) { alert("沒有找到已結帳的訂單，無法重算"); return; }
 
+    // ⚠️ 系統只把最近 6 個月的訂單載入記憶體，更早的不在裡面。
+    // 不先講清楚的話，重算會把更早的消費整段抹掉。
+    var dates = paid.map(function(o){ return o.date || ""; }).filter(Boolean).sort();
+    var oldest = dates[0] || "?";
+    var newest = dates[dates.length-1] || "?";
+    if (!confirm(
+      "重算的依據是目前載入的 " + paid.length + " 筆訂單，\n"
+      + "日期範圍：" + oldest + " ～ " + newest + "\n\n"
+      + "⚠️ 系統只會載入最近 6 個月的訂單，比 " + oldest + " 更早的消費\n"
+      + "不在計算範圍內，重算後那一段會消失。\n\n"
+      + "如果有更早的消費要保留，請先取消，把金額和次數填到會員的\n"
+      + "「開帳金額」「開帳次數」欄位，那兩欄重算時會原封不動保留。\n\n"
+      + "要繼續嗎？"
+    )) return;
+
     var stat = {};   // memberId → {sum, high, last}
     paid.forEach(function(o){
       var hit = null;
@@ -5183,20 +5208,26 @@ function MembersDrawer(props) {
       }
       if (!hit) return;
       var k = String(hit.id);
-      if (!stat[k]) stat[k] = { sum:0, high:0, last:"" };
+      if (!stat[k]) stat[k] = { sum:0, high:0, last:"", cnt:0 };
       var t = Number(o.total) || 0;
       stat[k].sum += t;
+      stat[k].cnt += 1;
       if (t >= VIP_SINGLE) stat[k].high += 1;
       if ((o.date||"") > stat[k].last) stat[k].last = o.date || "";
     });
 
     // 先算出會變動的有哪些，讓店長看過再決定
+    // 開帳金額（POS 上線前的舊帳）一律保留，只重算訂單那一段
     var changes = [];
     members.forEach(function(m){
       var st = stat[String(m.id)];
-      var newSpent = st ? st.sum : 0;
-      if (newSpent !== (Number(m.spent)||0)) {
-        changes.push({ m:m, oldSpent:Number(m.spent)||0, newSpent:newSpent });
+      var opening = Number(m.openingSpent) || 0;
+      var newSpent = opening + (st ? st.sum : 0);
+      var newVisits = (Number(m.openingVisits)||0) + (st ? st.cnt : 0);
+      if (newSpent !== (Number(m.spent)||0) || newVisits !== (Number(m.visits)||0)) {
+        changes.push({ m:m, oldSpent:Number(m.spent)||0, newSpent:newSpent,
+                       opening:opening, orderSum:(st ? st.sum : 0),
+                       newVisits:newVisits });
       }
     });
 
@@ -5204,25 +5235,48 @@ function MembersDrawer(props) {
 
     var preview = changes.slice(0, 12).map(function(c){
       return "・" + c.m.name + "：$" + c.oldSpent.toLocaleString()
-           + " → $" + c.newSpent.toLocaleString();
+           + " → $" + c.newSpent.toLocaleString()
+           + (c.opening ? "（開帳 " + c.opening.toLocaleString() + " ＋ 訂單 " + c.orderSum.toLocaleString() + "）" : "")
+           + "　" + (Number(c.m.visits)||0) + "→" + c.newVisits + " 次";
     }).join("\n");
+
+    // 會變少的要特別點出來，這通常表示開帳金額沒填
+    var drops = changes.filter(function(c){ return c.newSpent < c.oldSpent; });
 
     var ok = confirm(
       "依據 " + paid.length + " 筆已結帳訂單重新加總，有 " + changes.length + " 位會員的金額會變動：\n\n"
       + preview + (changes.length > 12 ? "\n…還有 " + (changes.length-12) + " 位" : "")
-      + "\n\n會一併更新等級和高消費次數。\n"
-      + "⚠️ 手動輸入過的金額會被訂單金額取代。\n\n要重算嗎？"
+      + "\n\n新金額 ＝ 開帳金額 ＋ 訂單加總。開帳金額不會被動到。\n"
+      + (drops.length
+          ? "\n⚠️ 有 " + drops.length + " 位金額會「變少」。\n"
+            + "如果那是 POS 上線前的舊帳，請先取消，把金額填到會員的\n"
+            + "「其中開帳金額」欄位再重算，否則那段會不見。\n"
+          : "")
+      + "\n系統會先自動下載一份會員備份再執行。\n\n要重算嗎？"
     );
     if (!ok) return;
+
+    // 動手前先存檔，萬一算錯還有得救
+    try {
+      var bkBlob = new Blob([JSON.stringify(members, null, 2)], {type:"application/json"});
+      var bkUrl  = URL.createObjectURL(bkBlob);
+      var bkA    = document.createElement("a");
+      bkA.href = bkUrl;
+      bkA.download = "會員備份_重算前_" + localDate() + ".json";
+      document.body.appendChild(bkA); bkA.click(); document.body.removeChild(bkA);
+      URL.revokeObjectURL(bkUrl);
+    } catch(e) {}
 
     var now = new Date().toISOString();
     setMembers(function(prev){
       return (prev||[]).map(function(m){
         var st = stat[String(m.id)];
-        var newSpent = st ? st.sum : 0;
-        var newHigh  = st ? st.high : 0;
+        var newSpent  = (Number(m.openingSpent)||0) + (st ? st.sum : 0);
+        var newVisits = (Number(m.openingVisits)||0) + (st ? st.cnt : 0);
+        var newHigh   = st ? st.high : 0;
         return Object.assign({}, m, {
           spent: newSpent,
+          visits: newVisits,
           highCount: newHigh,
           level: calcLevel(newSpent, newHigh),
           points: calcPoints(newSpent),
@@ -5240,7 +5294,7 @@ function MembersDrawer(props) {
   function setF(k,v){ setForm(function(f){ var n=Object.assign({},f); n[k]=v; return n; }); }
 
   function openEdit(m) {
-    setForm({name:m.name,phone:m.phone,email:m.email||"",birthday:m.birthday||"",address:m.address||"",spent:m.spent,highCount:m.highCount||0,note:m.note||""});
+    setForm({name:m.name,phone:m.phone,email:m.email||"",birthday:m.birthday||"",address:m.address||"",spent:m.spent,openingSpent:m.openingSpent||0,visits:m.visits||0,openingVisits:m.openingVisits||0,highCount:m.highCount||0,note:m.note||""});
     setEditId(m.id);
   }
   function openNew() { setForm(Object.assign({},EMPTY_FORM)); setEditId("new"); }
@@ -5331,9 +5385,9 @@ function MembersDrawer(props) {
     var points = calcPoints(spent);
     var now = new Date().toISOString();
     if (editId === "new") {
-      setMembers(function(prev){ return prev.concat([{id:Date.now(),name:form.name,phone:form.phone,email:form.email,birthday:form.birthday||"",address:form.address||"",spent:spent,highCount:highCount,level:level,points:points,note:form.note,joinDate:localDate(),store:(props.currentStore||"yl"),updatedAt:now}]); });
+      setMembers(function(prev){ return prev.concat([{id:Date.now(),name:form.name,phone:form.phone,email:form.email,birthday:form.birthday||"",address:form.address||"",spent:spent,openingSpent:Number(form.openingSpent)||0,visits:Number(form.visits)||0,openingVisits:Number(form.openingVisits)||0,highCount:highCount,level:level,points:points,note:form.note,joinDate:localDate(),store:(props.currentStore||"yl"),updatedAt:now}]); });
     } else {
-      setMembers(function(prev){ return prev.map(function(m){ return m.id===editId ? Object.assign({},m,{name:form.name,phone:form.phone,email:form.email,birthday:form.birthday||"",address:form.address||"",spent:spent,highCount:highCount,level:level,points:points,note:form.note,updatedAt:now}) : m; }); });
+      setMembers(function(prev){ return prev.map(function(m){ return m.id===editId ? Object.assign({},m,{name:form.name,phone:form.phone,email:form.email,birthday:form.birthday||"",address:form.address||"",spent:spent,openingSpent:Number(form.openingSpent)||0,visits:Number(form.visits)||0,openingVisits:Number(form.openingVisits)||0,highCount:highCount,level:level,points:points,note:form.note,updatedAt:now}) : m; }); });
     }
     closeEdit();
   }
@@ -5596,6 +5650,20 @@ function MembersDrawer(props) {
               <div style={{gridColumn:"1 / -1"}}><label style={lbl}>地址</label><input value={form.address} onChange={function(e){setF("address",e.target.value);}} placeholder="選填，寄 DM 或禮物用" style={inp}/></div>
               <div><label style={lbl}>備註</label><input value={form.note} onChange={function(e){setF("note",e.target.value);}} placeholder="選填" style={inp}/></div>
               <div><label style={lbl}>累積消費金額 (NT$)</label><input type="number" value={form.spent} onChange={function(e){setF("spent",e.target.value);}} style={inp}/></div>
+              <div><label style={lbl}>其中「開帳金額」</label>
+                <input type="number" value={form.openingSpent} onChange={function(e){setF("openingSpent",e.target.value);}} style={inp}/>
+                <div style={{fontSize:10,color:"#9a968e",marginTop:3,lineHeight:1.6}}>
+                  POS 上線前的舊帳、手寫本上帶過來的金額填這裡。
+                  按「重算消費」時這筆會保留，只有訂單那部分重算。
+                </div>
+              </div>
+              <div><label style={lbl}>消費次數</label><input type="number" min="0" value={form.visits} onChange={function(e){setF("visits",e.target.value);}} style={inp}/></div>
+              <div><label style={lbl}>其中「開帳次數」</label>
+                <input type="number" min="0" value={form.openingVisits} onChange={function(e){setF("openingVisits",e.target.value);}} style={inp}/>
+                <div style={{fontSize:10,color:"#9a968e",marginTop:3,lineHeight:1.6}}>
+                  POS 上線前來過幾次填這裡，重算時會保留。
+                </div>
+              </div>
               <div><label style={lbl}>年度單筆滿萬 次數</label><input type="number" min="0" value={form.highCount} onChange={function(e){setF("highCount",e.target.value);}} style={inp}/></div>
             </div>
             {showPreview && (
@@ -5640,6 +5708,7 @@ function MembersDrawer(props) {
                 <div style={{display:"flex",gap:14,flexWrap:"wrap"}}>
                   <div><div style={{fontSize:10,color:"#9a968e"}}>點數</div><div style={{fontSize:13,color:"#b8910a",fontWeight:700}}>{points.toLocaleString()}</div></div>
                   <div><div style={{fontSize:10,color:"#9a968e"}}>累積消費</div><div style={{fontSize:13,color:"#2a2520",fontWeight:700}}>${m.spent.toLocaleString()}</div></div>
+                  <div><div style={{fontSize:10,color:"#9a968e"}}>消費次數</div><div style={{fontSize:13,color:"#2a2520",fontWeight:700}}>{m.visits||0} 次</div></div>
                   <div><div style={{fontSize:10,color:"#9a968e"}}>大額次數</div><div style={{fontSize:13,color:"#2a2520",fontWeight:600}}>{m.highCount||0} 次</div></div>
                 </div>
                 {next && <div style={{marginTop:6,fontSize:10,color:"#aaA69e"}}>{next}</div>}
@@ -14465,6 +14534,7 @@ function POSSystem() {
           return Object.assign({},m,{
             points: (m.points||0) + earnedPts,
             spent: newSpent,
+            visits: (Number(m.visits)||0) + 1,
             highCount: newHighCount,
             level: newLevel,
             lastVisit: dateStr,
