@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261125-0104 */window.__BUILD_VERSION="20261125-0104";</script>
+  <script>/* __BUILD_VERSION__:20261130-1957 */window.__BUILD_VERSION="20261130-1957";</script>
 </head>
 <body>
 
@@ -1536,6 +1536,48 @@ function bundleCost(bundle, chosen, productById) {
   return cost;
 }
 
+// 組合還能做幾組 = 受限於最少的那個成分。
+//   固定成分：該成分庫存 ÷ 需要的數量，取整數
+//   任選 N 件：可選池子的庫存總和 ÷ 要選的件數
+// 兩者都有就取較小值。回傳 null 代表這個組合沒有任何成分可算。
+function bundleStock(bundle, stocks, products) {
+  if (!bundle) return null;
+  var st = stocks || {};
+  function stockOf(id) {
+    var v = st[id];
+    if (v === undefined) v = st[String(id)];
+    if (v === undefined) {
+      var p = (products||[]).filter(function(x){ return String(x.id) === String(id); })[0];
+      v = p ? p.stock : 0;
+    }
+    return Number(v) || 0;
+  }
+
+  var limit = null;
+
+  (bundle.fixedItems || []).forEach(function(f){
+    if (!f || f.id === undefined) return;
+    var need = Number(f.qty) || 1;
+    var can  = Math.floor(stockOf(f.id) / need);
+    limit = (limit === null) ? can : Math.min(limit, can);
+  });
+
+  var c = bundle.choice;
+  if (c) {
+    var need2 = Number(c.count) || 1;
+    var pool = (products||[]).filter(function(p){
+      if (!bundlePoolHas(bundle, p)) return false;
+      if (p.delisted) return false;
+      return true;
+    });
+    var total = pool.reduce(function(sum, p){ return sum + stockOf(p.id); }, 0);
+    var can2 = Math.floor(total / need2);
+    limit = (limit === null) ? can2 : Math.min(limit, can2);
+  }
+
+  return limit;
+}
+
 // 把一筆購物車明細展開成「要實際扣庫存的品項」
 // 一般商品回傳自己；組合回傳它的成分（數量already乘上組合的份數）
 function expandForStock(line) {
@@ -1671,6 +1713,20 @@ const POINT_PER  = 79;
 const GOLD_MIN   = 30000;
 const VIP_SINGLE = 10000;
 const VIP_COUNT  = 2;
+
+// 生日只比月份，年份不管（會員可能只填月日，或填了很久以前的年份）
+function birthdayMonth(b) {
+  if (!b) return 0;
+  var m = String(b).match(/^(\d{4})-(\d{2})/);
+  if (m) return Number(m[2]);
+  var m2 = String(b).match(/^(\d{1,2})[\/\-](\d{1,2})$/);   // 也接受 11/30 這種寫法
+  if (m2) return Number(m2[1]);
+  return 0;
+}
+function isBirthdayMonth(b) {
+  var bm = birthdayMonth(b);
+  return bm > 0 && bm === (new Date().getMonth() + 1);
+}
 
 function calcLevel(spent, highCount) {
   if (highCount >= VIP_COUNT)  return "vip";
@@ -2693,7 +2749,7 @@ function CatalogPanel(props) {
         </div>
       )}
 
-      {catTab === "bundle" ? <BundleManager products={products}
+      {catTab === "bundle" ? <BundleManager products={products} stocks={stocks}
         bundles={props.bundles||[]} setBundles={props.setBundles}
         autoNew={autoNewBundle} onAutoNewDone={function(){ setAutoNewBundle(false); }}
         storeList={props.storeList||[]} currentStore={props.currentStore}/> :
@@ -3625,6 +3681,7 @@ function BundleManager(props) {
   var products = props.products || [];
   var bundles  = props.bundles  || [];
   var setBundles = props.setBundles || function(){};
+  var stocks   = props.stocks || {};
   var ed = useState(null); var editing = ed[0], setEditing = ed[1];
 
   var productById = {};
@@ -3722,8 +3779,36 @@ function BundleManager(props) {
                     </div>
                   </div>
 
-                  <div style={{marginTop:8,fontSize:11,color:"#9a7a4a",background:"#fffcf4",
-                    borderRadius:6,padding:"4px 8px",display:"inline-block"}}>{typeLabel}</div>
+                  <div style={{marginTop:8,display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
+                    <span style={{fontSize:11,color:"#9a7a4a",background:"#fffcf4",
+                      borderRadius:6,padding:"4px 8px"}}>{typeLabel}</span>
+                    {(function(){
+                      var canMake = bundleStock(b, stocks, products);
+                      if (canMake === null) return null;
+                      var sold = canMake <= 0;
+                      return (
+                        <span style={{fontSize:11,fontWeight:700,borderRadius:6,padding:"4px 8px",
+                          background: sold ? "#fdecea" : "#eef6ef",
+                          color: sold ? "#b3261e" : "#3a7a30"}}>
+                          {sold ? "售完" : "可做 " + canMake + " 組"}
+                        </span>
+                      );
+                    })()}
+                    {(function(){
+                      var canMake = bundleStock(b, stocks, products);
+                      if (canMake === null || canMake > 0 || b.active === false) return null;
+                      return (
+                        <button onClick={function(){
+                            setBundles(function(prev){ return (prev||[]).map(function(x){
+                              return x.id===b.id ? Object.assign({},x,{active:false}) : x; }); });
+                          }}
+                          style={{fontSize:10,fontWeight:700,border:"1px solid #b3261e",background:"#fff",
+                            color:"#b3261e",borderRadius:6,padding:"3px 9px",cursor:"pointer"}}>
+                          停用下架
+                        </button>
+                      );
+                    })()}
+                  </div>
 
                   <div style={{marginTop:8,fontSize:12,color:"#7a7068",lineHeight:1.7}}>
                     {(b.fixedItems||[]).length > 0 && (
@@ -4997,7 +5082,7 @@ var INIT_MEMBERS = [
   {id:2,name:"王大明",phone:"0987-654-321",email:"ming@example.com",spent:7200,highCount:0,note:"",joinDate:"2024-08-20"},
   {id:3,name:"林雅琪",phone:"0935-111-222",email:"yachi@example.com",spent:62500,highCount:3,note:"常買帽子",joinDate:"2023-11-01"}
 ];
-var EMPTY_FORM = {name:"",phone:"",email:"",spent:0,highCount:0,note:""};
+var EMPTY_FORM = {name:"",phone:"",email:"",birthday:"",address:"",spent:0,highCount:0,note:""};
 
 function MembersDrawer(props) {
 
@@ -5007,14 +5092,98 @@ function MembersDrawer(props) {
   var es = useState(null); var editId = es[0], setEditId = es[1];
   var fs = useState(EMPTY_FORM); var form = fs[0], setForm = fs[1];
   var rls = useState(false); var showRules = rls[0], setShowRules = rls[1];
+  var bds = useState(false); var onlyBirthday = bds[0], setOnlyBirthday = bds[1];
   var lvls = useState(null); var showLvlList = lvls[0], setShowLvlList = lvls[1]; // null 或 "silver"/"gold"/"vip"
 
 
+  var allOrders = props.orders || [];
+
+  // ── 從訂單重算累積消費 ───────────────────────────────────────
+  // 結帳回寫以前沒蓋 updatedAt，被雲端舊值蓋掉過，所以歷史金額是短少的。
+  // 這裡直接拿訂單重新加總，訂單才是唯一的真帳。
+  function digits(x){ return String(x||"").split("").filter(function(c){return c>="0"&&c<="9";}).join(""); }
+  function recalcSpent(){
+    var paid = allOrders.filter(function(o){ return o && o.status === "paid"; });
+    if (!paid.length) { alert("沒有找到已結帳的訂單，無法重算"); return; }
+
+    var stat = {};   // memberId → {sum, high, last}
+    paid.forEach(function(o){
+      var hit = null;
+      if (o.memberId !== undefined && o.memberId !== null) {
+        hit = members.filter(function(m){ return String(m.id) === String(o.memberId); })[0];
+      }
+      if (!hit && o.phone) {
+        var op = digits(o.phone);
+        if (op.length >= 8) {
+          hit = members.filter(function(m){
+            var mp = digits(m.phone);
+            return mp && (mp === op || mp.endsWith(op) || op.endsWith(mp));
+          })[0];
+        }
+      }
+      if (!hit && o.member && o.member !== "—") {
+        hit = members.filter(function(m){ return m.name === o.member; })[0];
+      }
+      if (!hit) return;
+      var k = String(hit.id);
+      if (!stat[k]) stat[k] = { sum:0, high:0, last:"" };
+      var t = Number(o.total) || 0;
+      stat[k].sum += t;
+      if (t >= VIP_SINGLE) stat[k].high += 1;
+      if ((o.date||"") > stat[k].last) stat[k].last = o.date || "";
+    });
+
+    // 先算出會變動的有哪些，讓店長看過再決定
+    var changes = [];
+    members.forEach(function(m){
+      var st = stat[String(m.id)];
+      var newSpent = st ? st.sum : 0;
+      if (newSpent !== (Number(m.spent)||0)) {
+        changes.push({ m:m, oldSpent:Number(m.spent)||0, newSpent:newSpent });
+      }
+    });
+
+    if (!changes.length) { alert("所有會員的累積消費都跟訂單一致，不需要重算。"); return; }
+
+    var preview = changes.slice(0, 12).map(function(c){
+      return "・" + c.m.name + "：$" + c.oldSpent.toLocaleString()
+           + " → $" + c.newSpent.toLocaleString();
+    }).join("\n");
+
+    var ok = confirm(
+      "依據 " + paid.length + " 筆已結帳訂單重新加總，有 " + changes.length + " 位會員的金額會變動：\n\n"
+      + preview + (changes.length > 12 ? "\n…還有 " + (changes.length-12) + " 位" : "")
+      + "\n\n會一併更新等級和高消費次數。\n"
+      + "⚠️ 手動輸入過的金額會被訂單金額取代。\n\n要重算嗎？"
+    );
+    if (!ok) return;
+
+    var now = new Date().toISOString();
+    setMembers(function(prev){
+      return (prev||[]).map(function(m){
+        var st = stat[String(m.id)];
+        var newSpent = st ? st.sum : 0;
+        var newHigh  = st ? st.high : 0;
+        return Object.assign({}, m, {
+          spent: newSpent,
+          highCount: newHigh,
+          level: calcLevel(newSpent, newHigh),
+          points: calcPoints(newSpent),
+          lastVisit: (st && st.last) ? st.last : m.lastVisit,
+          updatedAt: now
+        });
+      });
+    });
+    alert("已重算 " + changes.length + " 位會員的累積消費。");
+  }
+
   var data = members.filter(function(m){ return m.name.indexOf(q)>=0 || m.phone.indexOf(q)>=0; });
+  if (onlyBirthday) data = data.filter(function(m){ return isBirthdayMonth(m.birthday); });
+  var birthdayCount = members.filter(function(m){ return isBirthdayMonth(m.birthday); }).length;
   function setF(k,v){ setForm(function(f){ var n=Object.assign({},f); n[k]=v; return n; }); }
 
   function openEdit(m) {
-    setForm({name:m.name,phone:m.phone,email:m.email||"",spent:m.spent,highCount:m.highCount||0,note:m.note||""});
+    setForm({name:m.name,phone:m.phone,email:m.email||"",birthday:m.birthday||"",address:m.address||"",spent:m.spent,highCount:m.highCount||0,note:m.note||""});
     setEditId(m.id);
   }
   function openNew() { setForm(Object.assign({},EMPTY_FORM)); setEditId("new"); }
@@ -5059,6 +5228,17 @@ function MembersDrawer(props) {
             if ((m.spent||0) > (ex.spent||0)) {
               byPhone[m.phone] = Object.assign({}, ex, m, {id: ex.id});
               updated++;
+            } else {
+              // 金額沒比較高也別整筆丟掉：生日、地址、Email、備註
+              // 這些本機是空的就從匯入檔補進來。
+              var fill = {};
+              ["birthday","address","email","note"].forEach(function(f){
+                if (!ex[f] && m[f]) fill[f] = m[f];
+              });
+              if (Object.keys(fill).length) {
+                byPhone[m.phone] = Object.assign({}, ex, fill);
+                updated++;
+              }
             }
           }
         });
@@ -5094,9 +5274,9 @@ function MembersDrawer(props) {
     var points = calcPoints(spent);
     var now = new Date().toISOString();
     if (editId === "new") {
-      setMembers(function(prev){ return prev.concat([{id:Date.now(),name:form.name,phone:form.phone,email:form.email,spent:spent,highCount:highCount,level:level,points:points,note:form.note,joinDate:localDate(),store:(props.currentStore||"yl"),updatedAt:now}]); });
+      setMembers(function(prev){ return prev.concat([{id:Date.now(),name:form.name,phone:form.phone,email:form.email,birthday:form.birthday||"",address:form.address||"",spent:spent,highCount:highCount,level:level,points:points,note:form.note,joinDate:localDate(),store:(props.currentStore||"yl"),updatedAt:now}]); });
     } else {
-      setMembers(function(prev){ return prev.map(function(m){ return m.id===editId ? Object.assign({},m,{name:form.name,phone:form.phone,email:form.email,spent:spent,highCount:highCount,level:level,points:points,note:form.note,updatedAt:now}) : m; }); });
+      setMembers(function(prev){ return prev.map(function(m){ return m.id===editId ? Object.assign({},m,{name:form.name,phone:form.phone,email:form.email,birthday:form.birthday||"",address:form.address||"",spent:spent,highCount:highCount,level:level,points:points,note:form.note,updatedAt:now}) : m; }); });
     }
     closeEdit();
   }
@@ -5293,6 +5473,17 @@ function MembersDrawer(props) {
           style={{background:"none",border:"1px solid #2e2a22",borderRadius:6,padding:"7px 10px",color:"#7a7068",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>
           等級規則
         </button>
+        <button onClick={function(){ setOnlyBirthday(!onlyBirthday); }}
+          title="只看這個月生日的會員"
+          style={{background:onlyBirthday?"#a0527a":"none",border:"1px solid #a0527a",borderRadius:6,
+            padding:"7px 10px",color:onlyBirthday?"#fff":"#a0527a",fontSize:11,
+            fontWeight:onlyBirthday?700:400,cursor:"pointer",whiteSpace:"nowrap"}}>
+          🎂 本月壽星{birthdayCount ? " " + birthdayCount : ""}
+        </button>
+        <button onClick={recalcSpent} title="拿所有已結帳訂單重新加總每位會員的累積消費"
+          style={{background:"#b8910a",border:"none",borderRadius:6,padding:"7px 10px",color:"#fff",fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>
+          ⟳ 重算消費
+        </button>
         <button onClick={exportMembers}
           style={{background:"none",border:"1px solid #3d9e32",borderRadius:6,padding:"7px 10px",color:"#3d9e32",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>
           ⬇ 匯出
@@ -5344,6 +5535,8 @@ function MembersDrawer(props) {
                 <input value={form.phone} onChange={function(e){setF("phone",e.target.value);}} placeholder="0912-345-678" style={inp}/>
               </div>
               <div><label style={lbl}>Email</label><input value={form.email} onChange={function(e){setF("email",e.target.value);}} placeholder="選填" style={inp}/></div>
+              <div><label style={lbl}>生日</label><input type="date" value={form.birthday} onChange={function(e){setF("birthday",e.target.value);}} style={inp}/></div>
+              <div style={{gridColumn:"1 / -1"}}><label style={lbl}>地址</label><input value={form.address} onChange={function(e){setF("address",e.target.value);}} placeholder="選填，寄 DM 或禮物用" style={inp}/></div>
               <div><label style={lbl}>備註</label><input value={form.note} onChange={function(e){setF("note",e.target.value);}} placeholder="選填" style={inp}/></div>
               <div><label style={lbl}>累積消費金額 (NT$)</label><input type="number" value={form.spent} onChange={function(e){setF("spent",e.target.value);}} style={inp}/></div>
               <div><label style={lbl}>年度單筆滿萬 次數</label><input type="number" min="0" value={form.highCount} onChange={function(e){setF("highCount",e.target.value);}} style={inp}/></div>
@@ -5393,6 +5586,12 @@ function MembersDrawer(props) {
                   <div><div style={{fontSize:10,color:"#9a968e"}}>大額次數</div><div style={{fontSize:13,color:"#2a2520",fontWeight:600}}>{m.highCount||0} 次</div></div>
                 </div>
                 {next && <div style={{marginTop:6,fontSize:10,color:"#aaA69e"}}>{next}</div>}
+                {(m.birthday || m.address) && (
+                  <div style={{marginTop:5,display:"flex",gap:12,flexWrap:"wrap",fontSize:10,color:"#9a968e"}}>
+                    {m.birthday && <span>🎂 {m.birthday}{isBirthdayMonth(m.birthday) ? "（本月壽星）" : ""}</span>}
+                    {m.address && <span>📍 {m.address}</span>}
+                  </div>
+                )}
                 {m.note && <div style={{marginTop:4,fontSize:10,color:"#9a968e",fontStyle:"italic"}}>備註：{m.note}</div>}
               </div>
             );
@@ -11351,10 +11550,6 @@ function StockFlowPanel(props) {
         } else {
           startStock = 0;   // 採購單進的新品，期初就是 0
         }
-      } else if (allLogs.length === 0) {
-        // 完全沒有異動記錄（很舊的商品）→ 現有庫存當期初，帳才平
-        startStock = curStock;
-        startIsGuess = true;
       } else {
         // 本期之前就存在：讀期間內第一筆的「異動前庫存」
         for (var si = 0; si < pLogs.length; si++) {
@@ -11369,7 +11564,30 @@ function StockFlowPanel(props) {
             if (pa !== undefined && pa !== null) { startStock = Number(pa) || 0; break; }
           }
         }
-        if (startStock === null) { startStock = 0; startIsGuess = true; }
+        if (startStock === null) {
+          // ── 反向錨定 ──────────────────────────────────────────
+          // 6 月草創期匯入的商品沒有留出生記錄，正推找不到期初。
+          // 這時改從「現在庫存」往回倒推到查詢起始日：
+          // 起始日之後的記錄是乾淨的，倒推回去就是正確的期初。
+          var v = curStock;
+          allLogs.forEach(function(l){
+            if (l.date < activeFrom) return;
+            var rr = l.reason || "";
+            if (rr.indexOf("銷售") >= 0) return;   // 銷售統一用訂單還原
+            v -= (Number(l.change) || 0);
+          });
+          (orders||[]).forEach(function(o){
+            if (o.status !== "paid" || !o.date || o.date < activeFrom || !o.cartSnapshot) return;
+            o.cartSnapshot.forEach(function(it){
+              if ((it.id !== undefined && String(it.id) === String(p.id))
+                  || (it.sku && it.sku === p.sku)) {
+                v += (Number(it.qty) || 0);
+              }
+            });
+          });
+          startStock = v;
+          startIsGuess = true;   // 標 *，提醒這是推出來的不是記錄裡的
+        }
       }
 
       // 期末改成正推，才看得出帳有沒有平
@@ -11580,7 +11798,7 @@ function StockFlowPanel(props) {
                     <td style={Object.assign({},td,{textAlign:"left"})}>{r.name}</td>
                     <td style={Object.assign({},td,{textAlign:"left",fontSize:10,color:"#9a968e"})}>{r.main}{r.sub?" / "+r.sub:""}</td>
                     <td style={Object.assign({},td,{textAlign:"center",color:r.startIsGuess?"#b8910a":"#7a7068"})}
-                      title={r.startIsGuess?"查不到這個期間之前的異動記錄，期初是用現有庫存推的，不一定準":""}>
+                      title={r.startIsGuess?"這支商品沒有留下建檔記錄（多半是 6 月草創期匯入的），期初是從現在庫存往回倒推出來的。只要之後的進貨銷售記錄完整，這個數字就是對的。":""}>
                       {r.startStock}{r.startIsGuess?" *":""}
                     </td>
                     <td style={Object.assign({},td,{textAlign:"center",color:r.purchaseIn>0?"#2a7a4a":"#d8d4cc",fontWeight:r.purchaseIn>0?700:400})}>{r.purchaseIn>0?"+"+r.purchaseIn:"—"}</td>
@@ -13156,15 +13374,21 @@ function POSSystem() {
           var arr = typeof val === "string" ? JSON.parse(val) : val;
           if (!Array.isArray(arr)) return;
           setMembers(function(prev){
-            // 以 member.id 為 key 合併，Firebase 資料優先（較新的消費紀錄）
-            // 但本機有而 Firebase 沒有的會員要保留
-            var fbMap = {};
-            arr.forEach(function(m){ if(m && m.id) fbMap[String(m.id)] = m; });
-            var merged = arr.slice();
-            prev.forEach(function(m){
-              if (m && m.id && !fbMap[String(m.id)]) merged.push(m); // 本機有但 Firebase 沒有 → 保留
+            // 以 member.id 為 key 合併，比 updatedAt 決定誰比較新。
+            // 以前是無條件用雲端的，結果店裡剛結帳累積的金額，
+            // 下一次同步就被雲端舊值蓋回去。
+            var map = {};
+            arr.forEach(function(m){ if (m && m.id) map[String(m.id)] = m; });
+            (prev||[]).forEach(function(m){
+              if (!m || !m.id) return;
+              var k = String(m.id);
+              var ex = map[k];
+              if (!ex) { map[k] = m; return; }          // 本機有雲端沒有 → 保留
+              var fbT    = ex.updatedAt || "";
+              var localT = m.updatedAt  || "";
+              if (localT > fbT) map[k] = m;             // 本機比較新才覆蓋
             });
-            return merged;
+            return Object.keys(map).map(function(k){ return map[k]; });
           });
         } catch(e) {}
       },
@@ -14060,6 +14284,7 @@ function POSSystem() {
       date: dateStr,
       time: timeStr,
       member: foundMember ? foundMember.name : "—",
+      memberId: foundMember ? foundMember.id : null,
       cashier: currentStaff ? currentStaff.name : "—",
       phone: memberPhone,
       items: cart.length,
@@ -14171,7 +14396,10 @@ function POSSystem() {
             spent: newSpent,
             highCount: newHighCount,
             level: newLevel,
-            lastVisit: dateStr
+            lastVisit: dateStr,
+            // 一定要蓋時間戳：同步合併是比 updatedAt 決定誰贏的，
+            // 沒蓋的話雲端舊值會把剛累積的金額洗掉。
+            updatedAt: new Date().toISOString()
           });
         });
       });
@@ -14704,20 +14932,38 @@ function POSSystem() {
               {/* 組合商品：跟著分類顯示，排在該分類的商品前面 */}
               {visibleBundles.map(function(b){
                 var needPick = !!(b.choice && b.choice.count > 0);
+                var canMake  = bundleStock(b, sharedStocks, sharedProducts);
+                var sold     = (canMake !== null && canMake <= 0);
                 return (
-                  <button key={b.id} onClick={function(){ startBundle(b); }}
-                    style={{background:"#fffcf4",border:"1.5px solid #d9b96a",
+                  <button key={b.id}
+                    onClick={function(){
+                      if (sold) { alert(b.name + " 的成分已經沒有庫存了，做不出來。\n\n要繼續賣的話請先補貨，或到「組合商品」把它停用。"); return; }
+                      startBundle(b);
+                    }}
+                    style={{background: sold ? "#f6f5f2" : "#fffcf4",
+                      border: sold ? "1.5px solid #ddd8d0" : "1.5px solid #d9b96a",
                       boxShadow:"0 1px 3px rgba(42,37,32,0.06)",borderRadius:12,padding:"10px",
-                      cursor:"pointer",textAlign:"left",display:"flex",flexDirection:"column",gap:4,
+                      cursor: sold ? "not-allowed" : "pointer",
+                      opacity: sold ? 0.6 : 1,
+                      textAlign:"left",display:"flex",flexDirection:"column",gap:4,
                       minHeight:95,transition:"box-shadow 0.18s, transform 0.18s"}}
-                    onMouseEnter={function(e){e.currentTarget.style.boxShadow="0 4px 12px rgba(42,37,32,0.10)";e.currentTarget.style.transform="translateY(-1px)";}}
-                    onMouseLeave={function(e){e.currentTarget.style.boxShadow="0 1px 3px rgba(42,37,32,0.06)";e.currentTarget.style.transform="none";}}>
+                    onMouseEnter={function(e){ if(sold) return; e.currentTarget.style.boxShadow="0 4px 12px rgba(42,37,32,0.10)";e.currentTarget.style.transform="translateY(-1px)";}}
+                    onMouseLeave={function(e){ if(sold) return; e.currentTarget.style.boxShadow="0 1px 3px rgba(42,37,32,0.06)";e.currentTarget.style.transform="none";}}>
                     {b.image ? (
                       <img src={b.image} alt="" style={{width:"100%",height:62,borderRadius:7,
-                        objectFit:"cover",marginBottom:2}}/>
+                        objectFit:"cover",marginBottom:2,filter: sold ? "grayscale(1)" : "none"}}/>
                     ) : null}
-                    <div style={{fontSize:10,color:"#b09a6a",fontFamily:"monospace"}}>🎁 {b.sku||"組合"}</div>
-                    <div style={{fontSize:17,fontWeight:700,color:"#2a2520",lineHeight:1.25,flex:1}}>{b.name}</div>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:5}}>
+                      <span style={{fontSize:10,color:"#b09a6a",fontFamily:"monospace"}}>🎁 {b.sku||"組合"}</span>
+                      {canMake !== null && (
+                        <span style={{fontSize:10,fontWeight:700,borderRadius:4,padding:"1px 6px",
+                          background: sold ? "#fdecea" : (canMake <= 3 ? "#fdf4e8" : "#eef6ef"),
+                          color: sold ? "#b3261e" : (canMake <= 3 ? "#8a5a10" : "#3a7a30")}}>
+                          {sold ? "售完" : "剩 " + canMake}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{fontSize:17,fontWeight:700,color: sold ? "#9a968e" : "#2a2520",lineHeight:1.25,flex:1}}>{b.name}</div>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                       <div style={{fontSize:13,fontWeight:700,color:"#9a7a4a"}}>${(Number(b.price)||0).toLocaleString()}{needPick?" 起":""}</div>
                       {needPick && <div style={{fontSize:10,color:"#b09a6a"}}>需挑選</div>}
@@ -15058,7 +15304,7 @@ function POSSystem() {
             {activeTab==="catalog"   && <CatalogPanel products={sharedProducts} setSharedProducts={saveProducts} currentStaff={currentStaff} isManager={isManager} sharedStocks={sharedStocks} setSharedStocks={saveStocks} sharedStockLog={storeStockLog} sharedAddLog={sharedAddLog} currentStore={currentStore} storeList={storeList} purchases={purchases} bundles={bundles} setBundles={saveBundles}
               onOpenAudit={function(){ setShowAudit(true); }}/>}
             {activeTab==="orders"    && <OrdersDrawer orders={storeOrders} setOrders={saveOrders} setSharedStocks={saveStocks} sharedStocks={sharedStocks} sharedAddLog={sharedAddLog}/>}
-            {activeTab==="members"   && <MembersDrawer members={members} setMembers={saveMembers} currentStore={currentStore} storeList={storeList}/>}
+            {activeTab==="members"   && <MembersDrawer members={members} setMembers={saveMembers} currentStore={currentStore} storeList={storeList} orders={storeOrders}/>}
             {activeTab==="purchase"  && <PurchasePanel purchases={storePurchases} setPurchases={savePurchases} products={sharedProducts} currentStaff={currentStaff} isManager={isManager} sharedStocks={sharedStocks} setSharedStocks={saveStocks} setSharedProducts={saveProducts} sharedAddLog={sharedAddLog}/>}
             {activeTab==="analytics" && isManager && <AnalyticsDrawer orders={storeOrders} allOrders={orders} products={sharedProducts} members={members} storeList={storeList} currentStore={currentStore}/>}
             {activeTab==="smart"     && isManager && <SmartAnalysisDrawer orders={storeOrders} products={sharedProducts} stocks={sharedStocks} members={members}/>}
