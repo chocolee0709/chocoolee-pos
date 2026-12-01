@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261201-2248 */window.__BUILD_VERSION="20261201-2248";</script>
+  <script>/* __BUILD_VERSION__:20261201-2256 */window.__BUILD_VERSION="20261201-2256";</script>
 </head>
 <body>
 
@@ -5167,27 +5167,50 @@ function MembersDrawer(props) {
   // 同一個人被建了兩次，兩筆都各自累積了金額，所以合併要「相加」。
   // 但同電話也可能是夫妻或店家與負責人，不能自動合，一律逐組確認。
   function scanDupes() {
+    // 兩種重複都要抓：
+    //   1. 電話一樣（同一人建了兩次，或家人共用電話）
+    //   2. 姓名一樣但電話不同（換號碼、或建檔時打錯一碼）
+    var used = {};          // 已經被分進某一組的會員 id
+    var groups = [];
+
+    function push(kind, label, arr) {
+      arr.sort(function(a,z){ return String(a.joinDate||"").localeCompare(String(z.joinDate||"")); });
+      arr.forEach(function(m){ used[String(m.id)] = 1; });
+      var names = {};
+      arr.forEach(function(m){ names[String(m.name||"").trim()] = 1; });
+      var sameName = Object.keys(names).length === 1;
+      groups.push({
+        kind: kind, phone: label, rows: arr,
+        // 同名的幾乎確定是重複，預設勾；同電話但不同名的要店長自己判斷
+        merge: sameName,
+        keepId: String(arr[0].id)
+      });
+    }
+
+    // 先用電話分組
     var byPhone = {};
     members.forEach(function(m){
       var k = digits(m.phone);
       if (!k) return;
       (byPhone[k] = byPhone[k] || []).push(m);
     });
-    var groups = [];
     Object.keys(byPhone).forEach(function(k){
-      var arr = byPhone[k];
-      if (arr.length < 2) return;
-      // 同名的幾乎確定是重複，預設合併；不同名的預設不合併，等店長判斷
-      var names = {};
-      arr.forEach(function(m){ names[String(m.name||"").trim()] = 1; });
-      var sameName = Object.keys(names).length === 1;
-      arr.sort(function(a,z){ return String(a.joinDate||"").localeCompare(String(z.joinDate||"")); });
-      groups.push({
-        phone: k, rows: arr, merge: sameName,
-        keepId: String(arr[0].id)      // 預設保留最早建檔的那筆
-      });
+      if (byPhone[k].length > 1) push("phone", k, byPhone[k].slice());
     });
-    if (!groups.length) { alert("沒有找到電話重複的會員。"); return; }
+
+    // 再用姓名分組，撿起電話不同但同名的
+    var byName = {};
+    members.forEach(function(m){
+      if (used[String(m.id)]) return;
+      var n = String(m.name||"").trim();
+      if (!n) return;
+      (byName[n] = byName[n] || []).push(m);
+    });
+    Object.keys(byName).forEach(function(n){
+      if (byName[n].length > 1) push("name", n + "（同名，電話不同）", byName[n].slice());
+    });
+
+    if (!groups.length) { alert("沒有找到重複的會員。"); return; }
     setDupGroups(groups);
   }
   function applyDupMerge() {
@@ -5808,7 +5831,8 @@ function MembersDrawer(props) {
               <div style={{padding:"14px 18px",borderBottom:"1px solid #f0ede8",flexShrink:0}}>
                 <div style={{fontSize:14,fontWeight:700,color:"#2a2520"}}>🔗 整理重複會員</div>
                 <div style={{fontSize:11,color:"#9a968e",marginTop:4,lineHeight:1.7}}>
-                  電話一樣的排在同一組。<b>同名的預設幫你勾起來</b>，不同名的沒有勾——
+                  兩種重複都會抓：<b>電話一樣</b>的，以及<b>姓名一樣但電話不同</b>的（換號碼或打錯一碼）。
+                  同名的預設幫你勾起來；同電話但名字不同的沒有勾——
                   那可能是夫妻或店家與負責人共用電話，不見得是同一個人。
                   <br/>合併時<b style={{color:"#3a7a30"}}>金額會相加</b>（兩筆都是真的消費），
                   備註會併在一起，<b style={{color:"#b3261e"}}>沒勾的完全不動</b>。
@@ -5855,6 +5879,7 @@ function MembersDrawer(props) {
                                 </button>
                               )}
                               <span style={{fontWeight:isKeep?700:400,minWidth:130}}>{m.name}</span>
+                              {g.kind === "name" && <span style={{fontFamily:"monospace",color:"#a0527a"}}>{m.phone}</span>}
                               <span>${(Number(m.spent)||0).toLocaleString()}</span>
                               <span style={{color:"#aaA69e"}}>建檔 {m.joinDate||"—"}</span>
                               {m.note && <span style={{color:"#aaA69e"}}>｜{String(m.note).slice(0,18)}</span>}
