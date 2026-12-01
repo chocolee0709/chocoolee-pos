@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261130-2203 */window.__BUILD_VERSION="20261130-2203";</script>
+  <script>/* __BUILD_VERSION__:20261201-2248 */window.__BUILD_VERSION="20261201-2248";</script>
 </head>
 <body>
 
@@ -5160,6 +5160,133 @@ function MembersDrawer(props) {
   var fs = useState(EMPTY_FORM); var form = fs[0], setForm = fs[1];
   var rls = useState(false); var showRules = rls[0], setShowRules = rls[1];
   var bds = useState(false); var onlyBirthday = bds[0], setOnlyBirthday = bds[1];
+  var nms = useState(null); var noteRows = nms[0], setNoteRows = nms[1];
+  var dps = useState(null); var dupGroups = dps[0], setDupGroups = dps[1];
+
+  // ── 整理重複會員 ─────────────────────────────────────────────
+  // 同一個人被建了兩次，兩筆都各自累積了金額，所以合併要「相加」。
+  // 但同電話也可能是夫妻或店家與負責人，不能自動合，一律逐組確認。
+  function scanDupes() {
+    var byPhone = {};
+    members.forEach(function(m){
+      var k = digits(m.phone);
+      if (!k) return;
+      (byPhone[k] = byPhone[k] || []).push(m);
+    });
+    var groups = [];
+    Object.keys(byPhone).forEach(function(k){
+      var arr = byPhone[k];
+      if (arr.length < 2) return;
+      // 同名的幾乎確定是重複，預設合併；不同名的預設不合併，等店長判斷
+      var names = {};
+      arr.forEach(function(m){ names[String(m.name||"").trim()] = 1; });
+      var sameName = Object.keys(names).length === 1;
+      arr.sort(function(a,z){ return String(a.joinDate||"").localeCompare(String(z.joinDate||"")); });
+      groups.push({
+        phone: k, rows: arr, merge: sameName,
+        keepId: String(arr[0].id)      // 預設保留最早建檔的那筆
+      });
+    });
+    if (!groups.length) { alert("沒有找到電話重複的會員。"); return; }
+    setDupGroups(groups);
+  }
+  function applyDupMerge() {
+    var todo = (dupGroups||[]).filter(function(g){ return g.merge; });
+    if (!todo.length) { alert("沒有勾選任何一組要合併。"); return; }
+    var now = new Date().toISOString();
+    var removeIds = {}, patch = {};
+    todo.forEach(function(g){
+      var keep = g.rows.filter(function(m){ return String(m.id) === g.keepId; })[0] || g.rows[0];
+      var sumSpent = 0, sumOpen = 0, sumVisits = 0, sumOpenV = 0, sumHigh = 0, last = "";
+      var notes = [], addr = "", bday = "", mail = "";
+      g.rows.forEach(function(m){
+        sumSpent  += Number(m.spent)||0;
+        sumOpen   += Number(m.openingSpent)||0;
+        sumVisits += Number(m.visits)||0;
+        sumOpenV  += Number(m.openingVisits)||0;
+        sumHigh   += Number(m.highCount)||0;
+        if ((m.lastVisit||"") > last) last = m.lastVisit || "";
+        var n = String(m.note||"").trim(); if (n && notes.indexOf(n)<0) notes.push(n);
+        if (!addr && m.address) addr = m.address;
+        if (!bday && m.birthday) bday = m.birthday;
+        if (!mail && m.email)    mail = m.email;
+        if (String(m.id) !== String(keep.id)) removeIds[String(m.id)] = 1;
+      });
+      patch[String(keep.id)] = {
+        spent: sumSpent, openingSpent: sumOpen,
+        visits: sumVisits, openingVisits: sumOpenV,
+        highCount: sumHigh,
+        level: calcLevel(sumSpent, sumHigh), points: calcPoints(sumSpent),
+        lastVisit: last || keep.lastVisit,
+        note: notes.join("／"), address: addr || keep.address || "",
+        birthday: bday || keep.birthday || "", email: mail || keep.email || "",
+        updatedAt: now
+      };
+    });
+    setMembers(function(prev){
+      return (prev||[])
+        .filter(function(m){ return !removeIds[String(m.id)]; })
+        .map(function(m){
+          var pt = patch[String(m.id)];
+          return pt ? Object.assign({}, m, pt) : m;
+        });
+    });
+    setDupGroups(null);
+    alert("已合併 " + todo.length + " 組，移除 " + Object.keys(removeIds).length + " 筆重複資料。");
+  }
+
+  // ── 備註裡的地址搬到地址欄 ──────────────────────────────────
+  // 以前沒有地址欄，地址都打在備註。但備註裡也有「小嘟」「台中」
+  // 這種不是地址的，所以只做偵測＋預設勾選，搬不搬由店長決定。
+  function looksLikeAddress(t) {
+    if (!t) return false;
+    var hasNo   = /[0-9０-９]\s*(號|樓)/.test(t);
+    var hasPlace= /[縣市鄉鎮區]/.test(t);
+    var hasRoad = /[路街巷弄段]/.test(t);
+    return hasNo && (hasPlace || hasRoad);
+  }
+  // 「埔心鄉員鹿路(telling上衣2件)」這種：括號前當地址，括號內留在備註
+  function splitNote(t) {
+    var txt = String(t||"").trim();
+    var m = txt.match(/^(.*?)[（(]([^）)]*)[）)]\s*$/);
+    if (m && looksLikeAddress(m[1])) {
+      return { addr: m[1].trim(), rest: m[2].trim() };
+    }
+    return { addr: txt, rest: "" };
+  }
+  function scanNotes() {
+    var rows = [];
+    members.forEach(function(m){
+      var note = String(m.note||"").trim();
+      if (!note) return;
+      if (String(m.address||"").trim()) return;   // 已經有地址的不碰
+      var sp = splitNote(note);
+      rows.push({
+        id: m.id, name: m.name, note: note,
+        addr: sp.addr, rest: sp.rest,
+        picked: looksLikeAddress(sp.addr)
+      });
+    });
+    if (!rows.length) { alert("沒有找到還沒搬過的備註。"); return; }
+    rows.sort(function(a,z){ return (z.picked?1:0) - (a.picked?1:0); });
+    setNoteRows(rows);
+  }
+  function applyNoteMove() {
+    var picked = (noteRows||[]).filter(function(r){ return r.picked; });
+    if (!picked.length) { alert("沒有勾選任何一筆。"); return; }
+    var map = {};
+    picked.forEach(function(r){ map[String(r.id)] = r; });
+    var now = new Date().toISOString();
+    setMembers(function(prev){
+      return (prev||[]).map(function(m){
+        var r = map[String(m.id)];
+        if (!r) return m;
+        return Object.assign({}, m, { address: r.addr, note: r.rest, updatedAt: now });
+      });
+    });
+    setNoteRows(null);
+    alert("已把 " + picked.length + " 位會員的地址搬到地址欄。");
+  }
   var lvls = useState(null); var showLvlList = lvls[0], setShowLvlList = lvls[1]; // null 或 "silver"/"gold"/"vip"
 
 
@@ -5322,7 +5449,17 @@ function MembersDrawer(props) {
   var birthdayCount = members.filter(function(m){ return isBirthdayMonth(m.birthday); }).length;
   function setF(k,v){ setForm(function(f){ var n=Object.assign({},f); n[k]=v; return n; }); }
 
+  var editPanelRef = useRef(null);
   function openEdit(m) {
+    // 編輯面板是內嵌在列表上方的，點下面的會員時畫面不會動，
+    // 看起來就像沒反應。開啟後主動捲過去。
+    setTimeout(function(){
+      try {
+        if (editPanelRef.current && editPanelRef.current.scrollIntoView) {
+          editPanelRef.current.scrollIntoView({behavior:"smooth", block:"center"});
+        }
+      } catch(e) {}
+    }, 60);
     setForm({name:m.name,phone:m.phone,email:m.email||"",birthday:m.birthday||"",address:m.address||"",spent:m.spent,openingSpent:m.openingSpent||0,visits:m.visits||0,openingVisits:m.openingVisits||0,highCount:m.highCount||0,note:m.note||""});
     setEditId(m.id);
   }
@@ -5353,20 +5490,23 @@ function MembersDrawer(props) {
       try {
         var imported = JSON.parse(ev.target.result);
         if (!Array.isArray(imported)) { alert("檔案格式錯誤：不是會員清單"); return; }
-        // 以手機號碼為識別，合併（既有的保留消費紀錄較高者）
+        // 以「電話＋姓名」為識別。只用電話的話，同一支電話底下的兩位
+        // （例如夫妻、店家與負責人）會被默默吃掉一筆，等於匯入就掉資料。
+        // 真正重複的交給「🔗 整理重複」逐組確認後合併。
+        function mkey(m){ return digits(m.phone) + "|" + String(m.name||"").trim(); }
         var byPhone = {};
-        members.forEach(function(m){ if(m && m.phone) byPhone[m.phone] = m; });
+        members.forEach(function(m){ if(m && m.phone) byPhone[mkey(m)] = m; });
         var added = 0, updated = 0;
         imported.forEach(function(m){
           if (!m || !m.phone) return;
-          var ex = byPhone[m.phone];
+          var ex = byPhone[mkey(m)];
           if (!ex) {
-            byPhone[m.phone] = m;
+            byPhone[mkey(m)] = m;
             added++;
           } else {
             // 消費金額取較高者，避免覆蓋掉新的消費紀錄
             if ((m.spent||0) > (ex.spent||0)) {
-              byPhone[m.phone] = Object.assign({}, ex, m, {id: ex.id});
+              byPhone[mkey(m)] = Object.assign({}, ex, m, {id: ex.id});
               updated++;
             } else {
               // 金額沒比較高也別整筆丟掉：生日、地址、Email、備註
@@ -5376,7 +5516,7 @@ function MembersDrawer(props) {
                 if (!ex[f] && m[f]) fill[f] = m[f];
               });
               if (Object.keys(fill).length) {
-                byPhone[m.phone] = Object.assign({}, ex, fill);
+                byPhone[mkey(m)] = Object.assign({}, ex, fill);
                 updated++;
               }
             }
@@ -5620,6 +5760,16 @@ function MembersDrawer(props) {
             fontWeight:onlyBirthday?700:400,cursor:"pointer",whiteSpace:"nowrap"}}>
           🎂 本月壽星{birthdayCount ? " " + birthdayCount : ""}
         </button>
+        <button onClick={scanDupes} title="找出電話重複的會員，確認後合併"
+          style={{background:"none",border:"1px solid #a0527a",borderRadius:6,padding:"7px 10px",
+            color:"#a0527a",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>
+          🔗 整理重複
+        </button>
+        <button onClick={scanNotes} title="把打在備註欄的地址挑出來，搬到地址欄"
+          style={{background:"none",border:"1px solid #5a7a9a",borderRadius:6,padding:"7px 10px",
+            color:"#5a7a9a",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>
+          📍 備註搬地址
+        </button>
         <button onClick={recalcSpent} title="拿所有已結帳訂單重新加總每位會員的累積消費"
           style={{background:"#b8910a",border:"none",borderRadius:6,padding:"7px 10px",color:"#fff",fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>
           ⟳ 重算消費
@@ -5649,8 +5799,149 @@ function MembersDrawer(props) {
         )}
 
         {/* 新增 / 編輯表單 */}
+        {dupGroups && (
+          <div style={{position:"fixed",inset:0,background:"rgba(42,37,32,0.45)",zIndex:9000,
+            display:"flex",alignItems:"center",justifyContent:"center",padding:16}}
+            onClick={function(e){ if(e.target===e.currentTarget) setDupGroups(null); }}>
+            <div style={{background:"#fff",borderRadius:12,width:"min(720px,100%)",maxHeight:"86vh",
+              display:"flex",flexDirection:"column",overflow:"hidden"}}>
+              <div style={{padding:"14px 18px",borderBottom:"1px solid #f0ede8",flexShrink:0}}>
+                <div style={{fontSize:14,fontWeight:700,color:"#2a2520"}}>🔗 整理重複會員</div>
+                <div style={{fontSize:11,color:"#9a968e",marginTop:4,lineHeight:1.7}}>
+                  電話一樣的排在同一組。<b>同名的預設幫你勾起來</b>，不同名的沒有勾——
+                  那可能是夫妻或店家與負責人共用電話，不見得是同一個人。
+                  <br/>合併時<b style={{color:"#3a7a30"}}>金額會相加</b>（兩筆都是真的消費），
+                  備註會併在一起，<b style={{color:"#b3261e"}}>沒勾的完全不動</b>。
+                </div>
+                <div style={{marginTop:7,fontSize:11,color:"#a0527a",fontWeight:700}}>
+                  共 {dupGroups.length} 組，已勾 {dupGroups.filter(function(g){return g.merge;}).length} 組
+                </div>
+              </div>
+              <div style={{flex:1,overflowY:"auto",padding:"8px 18px"}}>
+                {dupGroups.map(function(g,gi){
+                  var sum = g.rows.reduce(function(n,m){ return n + (Number(m.spent)||0); }, 0);
+                  return (
+                    <div key={g.phone} style={{padding:"10px 0",borderBottom:"1px solid #f6f5f2"}}>
+                      <label style={{display:"flex",gap:9,alignItems:"center",cursor:"pointer"}}>
+                        <input type="checkbox" checked={g.merge}
+                          onChange={function(){
+                            setDupGroups(dupGroups.map(function(x,i){
+                              return i===gi ? Object.assign({},x,{merge:!x.merge}) : x;
+                            }));
+                          }}/>
+                        <span style={{fontSize:12,fontWeight:700,color:"#2a2520"}}>{g.phone}</span>
+                        <span style={{fontSize:11,color:"#9a968e"}}>{g.rows.length} 筆</span>
+                        {g.merge && <span style={{fontSize:11,color:"#3a7a30",fontWeight:700,marginLeft:"auto"}}>
+                          合併後 ${sum.toLocaleString()}
+                        </span>}
+                      </label>
+                      <div style={{marginLeft:27,marginTop:5}}>
+                        {g.rows.map(function(m){
+                          var isKeep = String(m.id) === g.keepId;
+                          return (
+                            <div key={m.id} style={{display:"flex",gap:8,alignItems:"center",
+                              fontSize:11,padding:"3px 0",
+                              color: g.merge && !isKeep ? "#c9c4bc" : "#7a7068"}}>
+                              {g.merge && (
+                                <button onClick={function(){
+                                    setDupGroups(dupGroups.map(function(x,i){
+                                      return i===gi ? Object.assign({},x,{keepId:String(m.id)}) : x;
+                                    }));
+                                  }}
+                                  style={{fontSize:9,border:"1px solid "+(isKeep?"#3a7a30":"#d8d4cc"),
+                                    background:isKeep?"#eef6ef":"#fff",color:isKeep?"#3a7a30":"#aaA69e",
+                                    borderRadius:4,padding:"1px 7px",cursor:"pointer",flexShrink:0}}>
+                                  {isKeep ? "保留這個名字" : "改用這個"}
+                                </button>
+                              )}
+                              <span style={{fontWeight:isKeep?700:400,minWidth:130}}>{m.name}</span>
+                              <span>${(Number(m.spent)||0).toLocaleString()}</span>
+                              <span style={{color:"#aaA69e"}}>建檔 {m.joinDate||"—"}</span>
+                              {m.note && <span style={{color:"#aaA69e"}}>｜{String(m.note).slice(0,18)}</span>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div style={{padding:"12px 18px",borderTop:"1px solid #f0ede8",display:"flex",
+                gap:8,justifyContent:"flex-end",flexShrink:0}}>
+                <button onClick={function(){ setDupGroups(null); }}
+                  style={{background:"none",border:"1px solid #2e2a22",borderRadius:6,padding:"8px 18px",color:"#7a7068",fontSize:12,cursor:"pointer"}}>取消</button>
+                <button onClick={applyDupMerge}
+                  style={{background:"#a0527a",border:"none",borderRadius:6,padding:"8px 20px",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>
+                  合併勾選的 {dupGroups.filter(function(g){return g.merge;}).length} 組
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {noteRows && (
+          <div style={{position:"fixed",inset:0,background:"rgba(42,37,32,0.45)",zIndex:9000,
+            display:"flex",alignItems:"center",justifyContent:"center",padding:16}}
+            onClick={function(e){ if(e.target===e.currentTarget) setNoteRows(null); }}>
+            <div style={{background:"#fff",borderRadius:12,width:"min(680px,100%)",maxHeight:"86vh",
+              display:"flex",flexDirection:"column",overflow:"hidden"}}>
+              <div style={{padding:"14px 18px",borderBottom:"1px solid #f0ede8",flexShrink:0}}>
+                <div style={{fontSize:14,fontWeight:700,color:"#2a2520"}}>📍 把備註裡的地址搬到地址欄</div>
+                <div style={{fontSize:11,color:"#9a968e",marginTop:4,lineHeight:1.7}}>
+                  看起來像地址的已經先幫你勾起來（有門牌號或樓層的才算）。
+                  像「台中」「小嘟」這種判斷不出來的沒有勾，你覺得是地址就自己勾。
+                  <b style={{color:"#b3261e"}}>沒勾的完全不會動。</b>
+                </div>
+                <div style={{marginTop:8,display:"flex",gap:8}}>
+                  <button onClick={function(){ setNoteRows(noteRows.map(function(r){ return Object.assign({},r,{picked:true}); })); }}
+                    style={{fontSize:10,border:"1px solid #c9c4bc",background:"#fff",borderRadius:5,padding:"3px 10px",cursor:"pointer",color:"#7a7068"}}>全選</button>
+                  <button onClick={function(){ setNoteRows(noteRows.map(function(r){ return Object.assign({},r,{picked:false}); })); }}
+                    style={{fontSize:10,border:"1px solid #c9c4bc",background:"#fff",borderRadius:5,padding:"3px 10px",cursor:"pointer",color:"#7a7068"}}>全不選</button>
+                  <span style={{fontSize:11,color:"#5a7a9a",marginLeft:"auto",alignSelf:"center",fontWeight:700}}>
+                    已勾 {noteRows.filter(function(r){return r.picked;}).length} / {noteRows.length}
+                  </span>
+                </div>
+              </div>
+              <div style={{flex:1,overflowY:"auto",padding:"8px 18px"}}>
+                {noteRows.map(function(r,idx){
+                  return (
+                    <label key={r.id} style={{display:"flex",gap:10,alignItems:"flex-start",
+                      padding:"9px 0",borderBottom:"1px solid #f6f5f2",cursor:"pointer"}}>
+                      <input type="checkbox" checked={r.picked} style={{marginTop:3,flexShrink:0}}
+                        onChange={function(){
+                          setNoteRows(noteRows.map(function(x,i){
+                            return i===idx ? Object.assign({},x,{picked:!x.picked}) : x;
+                          }));
+                        }}/>
+                      <div style={{flex:1,minWidth:0}}>
+                        <div style={{fontSize:12,fontWeight:700,color:"#2a2520"}}>{r.name}</div>
+                        <div style={{fontSize:11,color:"#9a968e",marginTop:2}}>原備註：{r.note}</div>
+                        <div style={{fontSize:11,marginTop:3,color: r.picked ? "#3a7a30" : "#c9c4bc"}}>
+                          → 地址：{r.addr || "（空）"}
+                          {r.rest ? "　｜　備註保留：" + r.rest : "　｜　備註會清空"}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+              <div style={{padding:"12px 18px",borderTop:"1px solid #f0ede8",display:"flex",
+                gap:8,justifyContent:"flex-end",flexShrink:0}}>
+                <button onClick={function(){ setNoteRows(null); }}
+                  style={{background:"none",border:"1px solid #2e2a22",borderRadius:6,padding:"8px 18px",color:"#7a7068",fontSize:12,cursor:"pointer"}}>取消</button>
+                <button onClick={applyNoteMove}
+                  style={{background:"#5a7a9a",border:"none",borderRadius:6,padding:"8px 20px",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>
+                  搬移勾選的 {noteRows.filter(function(r){return r.picked;}).length} 筆
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {editId !== null && (
-          <div style={{background:"#ffffff",border:"1px solid #c9a84c",borderRadius:10,padding:"12px 14px"}}>
+          <div ref={editPanelRef}
+            style={{background:"#ffffff",border:"2px solid #c9a84c",borderRadius:10,padding:"12px 14px",
+              boxShadow:"0 4px 16px rgba(42,37,32,0.14)"}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
               <span style={{fontSize:13,fontWeight:700,color:"#2a2520"}}>{editId==="new"?"+ 新增會員":"編輯會員"}</span>
               <button onClick={closeEdit} style={{background:"none",border:"none",color:"#9a968e",cursor:"pointer",fontSize:18}}>×</button>
