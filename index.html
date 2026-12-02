@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261201-2256 */window.__BUILD_VERSION="20261201-2256";</script>
+  <script>/* __BUILD_VERSION__:20261203-0116 */window.__BUILD_VERSION="20261203-0116";</script>
 </head>
 <body>
 
@@ -1737,6 +1737,7 @@ function renderPayBadge(payment, showAmount) {
 var STAFF_LIST = [
   {id:1, name:"Choco",  pin:"1951", role:"店長", hourlyRate:250},
   {id:2, name:"Alice",  pin:"3333", role:"店員", hourlyRate:190},
+  {id:3, name:"乃蓁",   pin:"8888", role:"店員", hourlyRate:190},
 ];
 // 管理者專屬密碼（只有 Choco 知道，用於檢視營收/毛利/成本等敏感資料）
 var ADMIN_CODE = "0501";
@@ -11954,7 +11955,7 @@ function StockFlowPanel(props) {
       // ── 異動分類：庫存調整的每個原因各自一欄 ──
       // 原因字串對照「庫存調整」下拉：進貨／退貨／報損／調轉貨／轉樣品／盤點校正
       var purchaseIn=0, saleOut=0;
-      var retOut=0, damageOut=0, moveNet=0, sampleOut=0, countNet=0;
+      var retOut=0, damageOut=0, moveNet=0, sampleOut=0, countNet=0, consignNet=0;
       var otherIn=0, otherOut=0;
       pLogs.forEach(function(l){
         var r = l.reason||"";
@@ -11964,6 +11965,7 @@ function StockFlowPanel(props) {
         else if (r.indexOf("退貨")>=0 || r.indexOf("退廠")>=0) { retOut += Math.abs(ch); }
         else if (r.indexOf("報損")>=0 || r.indexOf("破損")>=0) { damageOut += Math.abs(ch); }
         else if (r.indexOf("調轉貨")>=0 || r.indexOf("調撥")>=0) { moveNet += ch; }
+        else if (r.indexOf("寄售")>=0) { consignNet += ch; }   // 出貨/鋪貨是負、退回是正
         else if (r.indexOf("樣品")>=0) { sampleOut += Math.abs(ch); }
         else if (r.indexOf("採購入庫")>=0 || r.indexOf("進貨")>=0) { purchaseIn += Math.abs(ch); }
         else if (r.indexOf("銷售")>=0) { /* 銷售改用訂單計算 */ }
@@ -12078,7 +12080,7 @@ function StockFlowPanel(props) {
 
       // 期末改成正推，才看得出帳有沒有平
       var endCalc = startStock + purchaseIn - saleOut
-                  - retOut - damageOut - sampleOut + moveNet + countNet
+                  - retOut - damageOut - sampleOut + moveNet + countNet + consignNet
                   + otherIn - otherOut;
       var gap = curStock - endCalc;
 
@@ -12088,7 +12090,7 @@ function StockFlowPanel(props) {
           sku:p.sku, name:p.name, main:p.main, sub:p.sub,
           startStock:startStock, purchaseIn:purchaseIn, saleOut:saleOut,
           retOut:retOut, damageOut:damageOut, moveNet:moveNet,
-          sampleOut:sampleOut, countNet:countNet,
+          sampleOut:sampleOut, countNet:countNet, consignNet:consignNet,
           otherIn:otherIn, otherOut:otherOut, endStock:endCalc,
           curStock:curStock, gap:(activeTo>=today2?gap:0), startIsGuess:startIsGuess,
           hasActivity:pLogs.length>0||saleOut>0
@@ -12113,6 +12115,7 @@ function StockFlowPanel(props) {
   var totalMove       = rows.reduce(function(s,r){return s+(r.moveNet||0);},0);
   var totalSample     = rows.reduce(function(s,r){return s+(r.sampleOut||0);},0);
   var totalCount      = rows.reduce(function(s,r){return s+(r.countNet||0);},0);
+  var totalConsign    = rows.reduce(function(s,r){return s+(r.consignNet||0);},0);
   var totalCur        = rows.reduce(function(s,r){return s+(r.curStock||0);},0);
 
   var inp = {background:"#ffffff",border:"1px solid #d8d4cc",borderRadius:6,padding:"6px 9px",color:"#2a2520",fontSize:12,outline:"none"};
@@ -12151,18 +12154,18 @@ function StockFlowPanel(props) {
   function exportExcel(){
     if(!queried || rows.length===0){ alert("請先查詢，且需有資料才能匯出"); return; }
     var aoa=[["進銷存報表"],[activeFrom+" ~ "+activeTo+"　分類："+activeMain+(activeSub!=="全部"?" / "+activeSub:"")],[],
-      ["貨號","商品名稱","大分類","小分類","期初庫存","進貨","銷售","退廠","報損","調轉貨","轉樣品","盤點","其他增","其他減","期末庫存","現在庫存","差額"]];
+      ["貨號","商品名稱","大分類","小分類","期初庫存","進貨","銷售","退廠","報損","調轉貨","轉樣品","寄售","盤點","其他增","其他減","期末庫存","現在庫存","差額"]];
     rows.forEach(function(r){
       aoa.push([r.sku,r.name,r.main,r.sub,r.startStock,r.purchaseIn,r.saleOut,
-        r.retOut||0,r.damageOut||0,r.moveNet||0,r.sampleOut||0,r.countNet||0,
+        r.retOut||0,r.damageOut||0,r.moveNet||0,r.sampleOut||0,r.consignNet||0,r.countNet||0,
         r.otherIn,r.otherOut,r.endStock,r.curStock,r.gap||0]);
     });
     aoa.push(["合計","","","",totalStart,totalPurchase,totalSale,
-      totalRet,totalDamage,totalMove,totalSample,totalCount,"","",totalEnd,totalCur,""]);
+      totalRet,totalDamage,totalMove,totalSample,totalConsign,totalCount,"","",totalEnd,totalCur,""]);
     var wb=XLSX.utils.book_new();
     var ws=XLSX.utils.aoa_to_sheet(aoa);
     ws["!cols"]=[{wch:12},{wch:24},{wch:12},{wch:12},{wch:9},{wch:8},{wch:8},
-      {wch:7},{wch:7},{wch:8},{wch:8},{wch:7},{wch:8},{wch:8},{wch:9},{wch:9},{wch:7}];
+      {wch:7},{wch:7},{wch:8},{wch:8},{wch:8},{wch:7},{wch:8},{wch:8},{wch:9},{wch:9},{wch:7}];
     XLSX.utils.book_append_sheet(wb,ws,"進銷存");
     XLSX.writeFile(wb,"進銷存_"+activeFrom.split("-").join("")+"_"+activeTo.split("-").join("")+".xlsx");
   }
@@ -12255,7 +12258,7 @@ function StockFlowPanel(props) {
         </div>
       ) : (
         <div style={{flex:1,overflow:"auto",background:"#fff",borderRadius:10,border:"1px solid #ece8e0"}}>
-          <table style={{width:"100%",borderCollapse:"collapse",minWidth:1120}}>
+          <table style={{width:"100%",borderCollapse:"collapse",minWidth:1200}}>
             <thead style={{position:"sticky",top:0,background:"#f5f2ec",zIndex:1}}>
               <tr style={{borderBottom:"2px solid #e8e4de"}}>
                 <th style={Object.assign({},th,{textAlign:"left"})}>貨號</th>
@@ -12268,6 +12271,7 @@ function StockFlowPanel(props) {
                 <th style={Object.assign({},th,{textAlign:"center",color:"#9a7050"})}>報損</th>
                 <th style={Object.assign({},th,{textAlign:"center",color:"#5a7a9a"})}>調轉貨</th>
                 <th style={Object.assign({},th,{textAlign:"center",color:"#7a5a9a"})}>轉樣品</th>
+                <th style={Object.assign({},th,{textAlign:"center",color:"#2a7a74"})}>寄售</th>
                 <th style={Object.assign({},th,{textAlign:"center",color:"#7a7068"})}>盤點</th>
                 <th style={Object.assign({},th,{textAlign:"center"})}>其他±</th>
                 <th style={Object.assign({},th,{textAlign:"center",fontWeight:800})}>期末</th>
@@ -12293,6 +12297,10 @@ function StockFlowPanel(props) {
                     <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:r.damageOut>0?"#9a7050":"#d8d4cc",fontWeight:r.damageOut>0?700:400})}>{r.damageOut>0?"−"+r.damageOut:"—"}</td>
                     <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:r.moveNet?"#5a7a9a":"#d8d4cc",fontWeight:r.moveNet?700:400})}>{r.moveNet?(r.moveNet>0?"+"+r.moveNet:"−"+Math.abs(r.moveNet)):"—"}</td>
                     <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:r.sampleOut>0?"#7a5a9a":"#d8d4cc",fontWeight:r.sampleOut>0?700:400})}>{r.sampleOut>0?"−"+r.sampleOut:"—"}</td>
+                    <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:r.consignNet?"#2a7a74":"#d8d4cc",fontWeight:r.consignNet?700:400})}
+                      title={r.consignNet?"寄售出貨／鋪貨為負，退回為正":""}>
+                      {r.consignNet?(r.consignNet>0?"+"+r.consignNet:"−"+Math.abs(r.consignNet)):"—"}
+                    </td>
                     <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:r.countNet?"#7a7068":"#d8d4cc",fontWeight:r.countNet?700:400})}>{r.countNet?(r.countNet>0?"+"+r.countNet:"−"+Math.abs(r.countNet)):"—"}</td>
                     <td style={Object.assign({},td,{textAlign:"center",color:other!==0?(other>0?"#2a7a4a":"#c0302a"):"#d8d4cc",fontSize:11})}>{other!==0?(other>0?"+"+other:other):"—"}</td>
                     <td style={Object.assign({},td,{textAlign:"center",fontWeight:800,color:"#2a2520"})}>{r.endStock}</td>
@@ -12326,6 +12334,7 @@ function StockFlowPanel(props) {
                 <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:"#9a7050"})}>{totalDamage?"−"+totalDamage:"—"}</td>
                 <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:"#5a7a9a"})}>{totalMove?(totalMove>0?"+"+totalMove:totalMove):"—"}</td>
                 <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:"#7a5a9a"})}>{totalSample?"−"+totalSample:"—"}</td>
+                <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:"#2a7a74"})}>{totalConsign?(totalConsign>0?"+"+totalConsign:totalConsign):"—"}</td>
                 <td style={Object.assign({},td,{textAlign:"center",fontSize:11,color:"#7a7068"})}>{totalCount?(totalCount>0?"+"+totalCount:totalCount):"—"}</td>
                 <td style={Object.assign({},td,{textAlign:"center"})}>—</td>
                 <td style={Object.assign({},td,{textAlign:"center",fontWeight:800})}>{totalEnd}</td>
@@ -14506,6 +14515,7 @@ function POSSystem() {
     }
     setCurrentOperator(staff);
     setAdminMode(false); // 切換操作者自動退出管理者模式（安全：避免店員看到成本）
+
     var managerKeys = MANAGER_TABS.map(function(t){return t.key;});
     if (staff.role!=="店長" && managerKeys.indexOf(activeTab)>=0) setActiveTab("pos");
     setShowLogin(false);
