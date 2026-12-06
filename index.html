@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261206-2325 */window.__BUILD_VERSION="20261206-2325";</script>
+  <script>/* __BUILD_VERSION__:20261206-2353 */window.__BUILD_VERSION="20261206-2353";</script>
 </head>
 <body>
 
@@ -12052,11 +12052,13 @@ function StockFlowPanel(props) {
     var earliestLog = logDates.length ? logDates.reduce(function(a,b){ return a<b?a:b; }) : null;
     var short = (earliestOrd && dateFrom < earliestOrd) || (earliestLog && dateFrom < earliestLog);
 
-    if (short && !fetchedRanges.current[dateFrom + "~" + dateTo] && window.getFirebaseToken) {
-      loadFullRange({ silent:true, from:dateFrom, to:dateTo, then:show });
-      return;
-    }
+    // 先把結果顯示出來，再在背景補資料。資料進來後畫面會自己重算，
+    // 就算補資料失敗，使用者至少看得到手上這段期間的數字，
+    // 而不是一片空白。
     show();
+    if (short && !fetchedRanges.current[dateFrom + "~" + dateTo] && window.getFirebaseToken) {
+      loadFullRange({ silent:true, from:dateFrom, to:dateTo });
+    }
   }
   function quickRange(type){
     var t = new Date();
@@ -12135,8 +12137,12 @@ function StockFlowPanel(props) {
       pLogs.forEach(function(l){
         var r = l.reason||"";
         var ch = l.change||0;
-        // 盤點優先判斷：reason 可能同時含「進貨」字樣，如「盤點校正（補登進貨）」
+        // 判斷順序很重要，原因字串常常互相包含：
+        //   「盤點校正（補登進貨）」含「進貨」→ 盤點要排在進貨前面
+        //   「採購入庫（含破損3）」含「破損」→ 採購入庫要排在報損前面
+        //      （那是簽收時順帶記錄破損幾件，整筆仍然是進貨）
         if (r.indexOf("盤點")>=0 || r.indexOf("校正")>=0) { countNet += ch; }
+        else if (r.indexOf("採購入庫")>=0) { purchaseIn += Math.abs(ch); }
         else if (r.indexOf("退貨")>=0 || r.indexOf("退廠")>=0) { retOut += Math.abs(ch); }
         else if (r.indexOf("報損")>=0 || r.indexOf("破損")>=0) { damageOut += Math.abs(ch); }
         else if (r.indexOf("調轉貨")>=0 || r.indexOf("調撥")>=0) { moveNet += ch; }
@@ -12305,10 +12311,23 @@ function StockFlowPanel(props) {
   function loadFullRange(opts) {
     opts = opts || {};
     var silent = !!opts.silent;
-    if (!window.getFirebaseToken) { if(!silent) alert("沒有雲端連線"); return; }
+    // 自動補資料時，不管走到哪一條路都一定要把查詢放行。
+    // 少呼叫一次 then，使用者看到的就是「按了查詢什麼都沒有」。
+    var released = false;
+    function release(){
+      if (released) return;
+      released = true;
+      setLoadingFull("");
+      if (opts.then) setTimeout(opts.then, 0);
+    }
+    function bail(msg){
+      if (!silent && msg) alert(msg);
+      release();
+    }
+    if (!window.getFirebaseToken) { bail("沒有雲端連線"); return; }
     var from = opts.from || activeFrom || dateFrom;
     var to   = opts.to   || activeTo   || dateTo;
-    if (!from || !to) { if(!silent) alert("請先選好查詢起訖日期"); return; }
+    if (!from || !to) { bail("請先選好查詢起訖日期"); return; }
 
     // 期間涵蓋的每個月份 key
     var keys = [], d = new Date(from.slice(0,4), Number(from.slice(5,7))-1, 1);
@@ -12321,11 +12340,13 @@ function StockFlowPanel(props) {
     if (!silent && !confirm("向雲端拿 " + from + " ～ " + to + " 的完整資料？\n\n"
       + "・訂單 " + keys.length + " 個月份\n"
       + "・庫存異動明細全部\n\n"
-      + "只放進記憶體，不會存到這台裝置，重新整理後恢復原狀。")) return;
+      + "只放進記憶體，不會存到這台裝置，重新整理後恢復原狀。")) { release(); return; }
 
     setLoadingFull(silent ? "正在補齊這段期間的資料…" : "正在向雲端要資料…");
+    // 網路卡住的話 12 秒後照樣把查詢放行，用手上現有的資料先算給使用者看
+    setTimeout(function(){ if (!released && silent) release(); }, 12000);
     window.getFirebaseToken(function(token){
-      if (!token) { setLoadingFull(""); if(!silent) alert("取不到憑證"); return; }
+      if (!token) { bail("取不到憑證"); return; }
       var base = "https://chocoolee-pos-default-rtdb.firebaseio.com/chocoolee/";
       var jobs = keys.map(function(k){
         return fetch(base + k + ".json?auth=" + token)
@@ -12353,19 +12374,14 @@ function StockFlowPanel(props) {
         if (rs.ordersBulk) rs.ordersBulk(ords);
         if (rs.stocklog && logs.length) rs.stocklog(logs);
 
-        setLoadingFull("");
         fetchedRanges.current[from + "~" + to] = true;
-        if (silent) {
-          // 自動補的：資料進來後再算一次，使用者只會看到正確的數字
-          if (opts.then) setTimeout(opts.then, 0);
-        } else {
+        if (!silent) {
           alert("已載入訂單 " + ords.length + " 筆、異動明細 " + logs.length + " 筆。\n\n"
               + "請再按一次「查詢」，數字就會是完整的了。");
         }
+        release();   // 自動補的：資料進來後再算一次
       }).catch(function(){
-        setLoadingFull("");
-        if (silent) { if (opts.then) opts.then(); }
-        else alert("載入失敗，請檢查網路後再試");
+        bail("載入失敗，請檢查網路後再試");
       });
     });
   }
