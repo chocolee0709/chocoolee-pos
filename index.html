@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261207-0043 */window.__BUILD_VERSION="20261207-0043";</script>
+  <script>/* __BUILD_VERSION__:20261207-0114 */window.__BUILD_VERSION="20261207-0114";</script>
 </head>
 <body>
 
@@ -10051,8 +10051,19 @@ var CONSIGN_BRANDS = CAT_STRUCT["寄售"] || [];
 function ShipmentPanel(props) {
   var products = props.products || [];
   var sites    = (props.sites || []).filter(function(s){ return s.active !== false; });
-  var ships    = props.shipments || [];
+  // 只看本店開出去的單。沒有 store 的是舊資料，當成員林店。
+  // 以前沒過濾，市集的 iPad 看得到員林店的單，按確認出貨會扣到市集自己的庫存。
+  var allShips = props.shipments || [];
+  var ships    = allShips.filter(function(x){
+    return x && (x.store || "yl") === (props.currentStore || "yl");
+  });
   var setShips = props.setShipments || function(){};
+  // 別家開給本店的單：只顯示、不能操作。
+  // 過濾掉之後市集那台會完全看不到員林店要出什麼貨來，資訊斷掉反而不方便。
+  var incoming = allShips.filter(function(x){
+    if (!x || (x.store || "yl") === (props.currentStore || "yl")) return false;
+    return String(x.siteId || "") === "store:" + (props.currentStore || "yl");
+  });
   var isManager = props.isManager;
   var staff = props.currentStaff;
 
@@ -10066,7 +10077,7 @@ function ShipmentPanel(props) {
     var d = new Date();
     var pre = "SH-" + d.getFullYear() + String(d.getMonth()+1).padStart(2,"0") + String(d.getDate()).padStart(2,"0");
     var n = 1;
-    ships.forEach(function(s){
+    allShips.forEach(function(s){   // 看全部，避免不同店撞到同一個單號
       if (s && String(s.no).indexOf(pre) === 0) {
         var t = parseInt(String(s.no).split("-")[2], 10);
         if (!isNaN(t) && t >= n) n = t + 1;
@@ -10187,6 +10198,16 @@ function ShipmentPanel(props) {
 
   // 確認出貨：這時候才真的扣本店庫存
   function doShip(sh) {
+    var here = props.currentStore || "yl";
+    var from = sh.store || "yl";
+    if (from !== here) {
+      // 最後一道保險：萬一舊資料或同步讓別家的單出現在這台裝置上，
+      // 也絕對不能用這台的庫存去出貨。
+      alert("⚠️ 這張單不是「" + getStoreName(here) + "」開的，是「" + getStoreName(from) + "」的出貨單。\n\n"
+          + "在這台裝置確認出貨會扣到「" + getStoreName(here) + "」的庫存，所以系統擋下來了。\n\n"
+          + "請到「" + getStoreName(from) + "」的裝置上操作。");
+      return;
+    }
     var dest = destOf(sh.siteId);
     if (!dest) { alert("找不到這個出貨對象，可能已被刪除"); return; }
     var qty = totalQty(sh);
@@ -10312,6 +10333,7 @@ function ShipmentPanel(props) {
       onCancel={function(){ setEditing(null); }}/>;
   }
 
+  var myStore = props.currentStore || "yl";
   var STATUS = {
     draft:   ["草稿",   "#9a968e", "#f5f4f0"],
     pending: ["待簽核", "#c2410c", "#fdf0e8"],
@@ -10334,6 +10356,9 @@ function ShipmentPanel(props) {
             }
             setEditing({no: nextNo(), siteId: allDests[0].value, date: localDate(new Date()),
               status:"draft", items: [], note:"",
+              // 出貨單屬於「從哪一間店出去」。沒記的話別家裝置也看得到、
+              // 還能按確認出貨，扣到的卻是自己店的庫存。
+              store: props.currentStore || "yl",
               createdBy: staff ? staff.name : "—", createdAt: new Date().toISOString()});
           }}
           style={{padding:"8px 16px",borderRadius:8,border:"none",background:"#b8910a",color:"#fff",
@@ -10341,6 +10366,32 @@ function ShipmentPanel(props) {
           ＋ 新增出貨單
         </button>
       </div>
+
+      {incoming.length > 0 && (
+        <div style={{background:"#f2f7fa",border:"1px solid #cfe0ea",borderRadius:11,
+          padding:"10px 13px",marginBottom:8,flexShrink:0}}>
+          <div style={{fontSize:12,fontWeight:700,color:"#2a7080",marginBottom:6}}>
+            📥 其他店要出給「{getStoreName(props.currentStore || "yl")}」的貨（{incoming.length} 張）
+          </div>
+          {incoming.map(function(sh){
+            var stt = STATUS[sh.status] || STATUS.draft;
+            var qty = totalQty(sh);
+            return (
+              <div key={sh.no} style={{display:"flex",gap:9,alignItems:"center",
+                fontSize:11,color:"#5a5048",padding:"3px 0",flexWrap:"wrap"}}>
+                <span style={{fontFamily:"monospace",fontWeight:700}}>{sh.no}</span>
+                <span style={{background:stt[2],color:stt[1],borderRadius:4,padding:"1px 7px",fontWeight:700}}>{stt[0]}</span>
+                <span>{getStoreName(sh.store||"yl")} → 本店</span>
+                <span>{sh.date}</span>
+                <span style={{fontWeight:700}}>{(sh.items||[]).length} 項 {qty} 件</span>
+              </div>
+            );
+          })}
+          <div style={{fontSize:10,color:"#7a9aa8",marginTop:6,lineHeight:1.7}}>
+            這些要由出貨的那一邊確認出貨，確認後庫存才會過來，這裡只能看。
+          </div>
+        </div>
+      )}
 
       <div style={{flex:1,overflowY:"auto",display:"flex",flexDirection:"column",gap:8}}>
         {ships.length === 0 ? (
@@ -10353,7 +10404,11 @@ function ShipmentPanel(props) {
           var stt = STATUS[sh.status] || STATUS.draft;
           var open = expanded === sh.no;
           return (
-            <div key={sh.no} style={{background:"#fff",border:"1px solid #e8e4de",borderRadius:11,overflow:"hidden"}}>
+            // flexShrink:0 一定要加。這張卡片是直向 flex 容器裡的項目，
+            // 不加的話內容太高時 flexbox 會把卡片壓扁，配上 overflow:hidden
+            // 下面的「送店長簽核」「確認出貨」就被切掉，看起來像按鈕不見了。
+            <div key={sh.no} style={{background:"#fff",border:"1px solid #e8e4de",borderRadius:11,
+              overflow:"hidden",flexShrink:0}}>
               <div onClick={function(){ setExpanded(open ? null : sh.no); }}
                 style={{padding:"12px 15px",cursor:"pointer",display:"flex",alignItems:"center",gap:12}}>
                 <div style={{flex:1}}>
