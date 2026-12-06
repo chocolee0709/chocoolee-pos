@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261203-0116 */window.__BUILD_VERSION="20261203-0116";</script>
+  <script>/* __BUILD_VERSION__:20261206-2325 */window.__BUILD_VERSION="20261206-2325";</script>
 </head>
 <body>
 
@@ -857,12 +857,23 @@
             if (Object.keys(delta).length === 0) {
               return null;   // 不送出任何寫入
             }
+            // 讀 Firebase 要花時間，這段期間使用者可能又調了別的品項。
+            // 用按下當時的舊快照會把剛調好的數字寫回舊值，所以這裡
+            // 重新讀一次本機最新值（saveData 是同步寫 localStorage 的）。
+            var src = localStocks || {};
+            try {
+              var fresh = JSON.parse(localStorage.getItem("chocoolee-stocks") || "{}");
+              if (fresh && Object.keys(fresh).length) src = fresh;
+            } catch(e) {}
+
             // 以 Firebase 為底，只把本裝置真正變動過的 key 蓋上去
             var merged = Object.assign({}, fbStocks);
+            var pushedKeys = {};
             Object.keys(delta).forEach(function(k){
-              if (localStocks[k] !== undefined) merged[k] = localStocks[k];
-              else delete merged[k];
+              if (src[k] !== undefined) { merged[k] = src[k]; pushedKeys[k] = src[k]; }
+              else { delete merged[k]; pushedKeys[k] = null; }
             });
+            window.__lastPushedStocks = pushedKeys;   // 成功後只清這些
             return fetch(FB + "/chocoolee/" + nodeName + ".json?auth=" + token, {
               method:"PUT", headers:{"Content-Type":"application/json"},
               body: JSON.stringify(merged)
@@ -872,8 +883,23 @@
             if (r === null) { finish(); return; }   // 本裝置沒有改動，不需要寫入
             if (r && r.ok) {
               finish();
-              window._stocksDelta = {};
-              try { localStorage.removeItem("chocoolee-pending-stocks"); } catch(e){}
+              // 只清這次真的推上去、而且值沒再被改過的 key。
+              // 以前是整個 pending 砍掉，推送期間調的那幾筆就失去保護，
+              // 下次下載時被雲端舊值蓋回去 —— 就是「調完又跳回原本數字」。
+              var pushed = window.__lastPushedStocks || {};
+              try {
+                var pRaw2 = localStorage.getItem("chocoolee-pending-stocks");
+                var pObj2 = pRaw2 ? JSON.parse(pRaw2) : {};
+                Object.keys(pushed).forEach(function(k){
+                  if (pObj2[k] === pushed[k]) { delete pObj2[k]; delete (window._stocksDelta||{})[k]; }
+                });
+                if (Object.keys(pObj2).length) localStorage.setItem("chocoolee-pending-stocks", JSON.stringify(pObj2));
+                else localStorage.removeItem("chocoolee-pending-stocks");
+              } catch(e) {
+                window._stocksDelta = {};
+                try { localStorage.removeItem("chocoolee-pending-stocks"); } catch(e2){}
+              }
+              window.__lastPushedStocks = null;
               showToast("☁️ 已同步");
             }
             else if (r && r.status === 401) {
@@ -1448,6 +1474,17 @@ function getStores() {
   } catch(e) {}
   return DEFAULT_STORES;
 }
+// 本機要存幾個月的訂單。店裡 iPad 空間小，預設 6 個月；
+// 家裡電腦空間夠，可以調到 24 個月甚至全部，查舊資料就不用每次向雲端拿。
+function getKeepMonths() {
+  try {
+    var v = parseInt(localStorage.getItem("chocoolee-keep-months"), 10);
+    return (v >= 1 && v <= 120) ? v : 6;
+  } catch(e) { return 6; }
+}
+function setKeepMonths(n) {
+  try { localStorage.setItem("chocoolee-keep-months", String(n)); } catch(e) {}
+}
 function getMyStoreCode() {
   try { return localStorage.getItem("chocoolee-store") || "yl"; } catch(e) { return "yl"; }
 }
@@ -1637,6 +1674,13 @@ function expandForStock(line) {
 // 平常不會翻明細，會查都是數字出問題的時候，所以本機只留近期即可；
 // 要看更早的用「載入完整記錄」向雲端拿。600 筆約佔 0.2MB。
 var LOCAL_LOG_MAX = 600;
+// 空間夠的裝置可以調高，跟訂單月數一起在「本機資料量」設定
+function getLogMax() {
+  try {
+    var v = parseInt(localStorage.getItem("chocoolee-log-max"), 10);
+    return (v >= 200 && v <= 50000) ? v : LOCAL_LOG_MAX;
+  } catch(e) { return LOCAL_LOG_MAX; }
+}
 
 // 組合商品排序：有貨號用貨號，沒有就用名稱；數字按數值比較，
 // 這樣「福袋2」會排在「福袋10」前面，而不是照字串排。
@@ -4540,7 +4584,14 @@ function LedgerContent(props) {
         <span style={{fontSize:12,color:"#3d9e32",fontWeight:700}}>入庫 +{totalIn} 件</span>
         <span style={{fontSize:12,color:"#d0552f",fontWeight:700}}>出庫 {totalOut} 件</span>
         <div style={{marginLeft:"auto"}}>
-          <button onClick={exportExcel}
+          <button onClick={loadFullRange} disabled={!!loadingFull}
+          title="開機只載入近 6 個月訂單，查更早的期間要先向雲端拿完整資料"
+          style={{padding:"8px 13px",borderRadius:7,border:"1px solid #8a5a10",
+            background:"#fff",color:"#8a5a10",fontSize:12,fontWeight:700,
+            cursor: loadingFull ? "wait" : "pointer",whiteSpace:"nowrap"}}>
+          {loadingFull || "↓ 完整資料"}
+        </button>
+        <button onClick={exportExcel}
             style={{background:"#1a7a3a",border:"none",borderRadius:7,padding:"6px 14px",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>
             ↓ 匯出 Excel
           </button>
@@ -10037,13 +10088,102 @@ function ShipmentPanel(props) {
     }, 0);
   }
 
-  // 確認出貨：這時候才真的扣本店庫存、寫進寄售點的帳
+  // ── 出貨給另一間分店（市集也是一間分店）────────────────────
+  // 一項一項送，每一項都等對方確認寫入成功才扣本店。
+  // 中途斷線的話已完成的照算、未完成的本店庫存原封不動，
+  // 不會出現「本店扣了、對方沒收到」的憑空消失。
+  function shipToStore(sh, dest) {
+    var lines = (sh.items||[]).map(function(it){
+      var out = (Number(it.qty)||0) + (Number(it.sampleQty)||0);
+      return { it: it, out: out };
+    }).filter(function(x){ return x.out > 0; });
+    if (!lines.length) { alert("這張單沒有任何數量"); return; }
+
+    if (!window.transferStockToStore) { alert("沒有跨店調撥功能，請確認版本"); return; }
+
+    var fromName = getStoreName(props.currentStore);
+    var now = new Date(), ds = localDate(now), ts = localTime(now);
+    var okCount = 0, logs = [], delta = {}, failMsg = "";
+
+    function step(i) {
+      if (i >= lines.length) { done(); return; }
+      var L = lines[i], it = L.it;
+      var p = productById[String(it.id)] || {};
+      var cur = (props.stocks && props.stocks[it.id] !== undefined)
+                ? props.stocks[it.id] : (p.stock || 0);
+      if (L.out > cur) {
+        failMsg = (it.name||p.name) + " 本店只剩 " + cur + " 件，不夠出 " + L.out + " 件";
+        done(); return;
+      }
+      window.transferStockToStore(dest.code, it.id, L.out, function(ok, toAfter, errMsg){
+        if (!ok) { failMsg = (it.name||p.name) + "：" + (errMsg || "對方店庫存寫入失敗"); done(); return; }
+        okCount++;
+        delta[it.id] = (delta[it.id]||0) - L.out;
+        logs.push(
+          { id: Date.now()+Math.random()+"-o-"+it.id, date: ds, time: ts,
+            productId: it.id, sku: it.sku||p.sku||"", name: it.name||p.name||"",
+            main: p.main, sub: p.sub, store: props.currentStore,
+            reason: "調撥出庫（→ " + dest.name + "　出貨單 " + sh.no + "）",
+            change: -L.out, before: cur, after: cur - L.out,
+            operator: staff ? staff.name : "—" },
+          { id: Date.now()+Math.random()+"-i-"+it.id, date: ds, time: ts,
+            productId: it.id, sku: it.sku||p.sku||"", name: it.name||p.name||"",
+            main: p.main, sub: p.sub, store: dest.code,
+            reason: "調撥入庫（← " + fromName + "　出貨單 " + sh.no + "）",
+            change: L.out, before: (toAfter !== null ? toAfter - L.out : null), after: toAfter,
+            operator: staff ? staff.name : "—" }
+        );
+        step(i+1);
+      });
+    }
+
+    function done() {
+      if (okCount > 0) {
+        if (props.applyStockDelta) props.applyStockDelta(delta, logs);
+      }
+      if (failMsg) {
+        alert("⚠️ 出貨中斷\n\n已完成 " + okCount + " / " + lines.length + " 項。\n\n"
+            + "停在：" + failMsg + "\n\n"
+            + "已完成的那幾項雙方庫存都正確，沒完成的本店庫存沒有變動。\n"
+            + "請處理後重新出貨剩下的品項。");
+        return;
+      }
+      upsert(Object.assign({}, sh, {
+        status: "shipped", shippedAt: now.toISOString(),
+        shippedBy: staff ? staff.name : "—"
+      }));
+      setEditing(null);
+      alert("✓ 出貨完成\n\n" + fromName + " → " + dest.name + "　" + lines.length + " 項\n\n"
+          + "雙方庫存都已更新，異動明細兩邊各有一筆記錄。");
+    }
+
+    step(0);
+  }
+
+  // 出貨目的地可能是寄售點，也可能是另一間分店（市集也是一間分店）
+  function destOf(siteId) {
+    var sid = String(siteId||"");
+    if (sid.indexOf("store:") === 0) {
+      var code = sid.slice(6);
+      var st = (props.storeList||[]).find(function(x){ return x.code === code; });
+      return st ? { kind:"store", code:code, name:st.name } : null;
+    }
+    var site = (props.sites||[]).find(function(s){ return String(s.id)===sid; });
+    return site ? { kind:"site", id:site.id, name:site.name, addr:site.address } : null;
+  }
+
+  // 確認出貨：這時候才真的扣本店庫存
   function doShip(sh) {
-    var site = (props.sites||[]).find(function(s){ return String(s.id)===String(sh.siteId); });
-    if (!site) { alert("找不到這個寄售點，可能已被刪除"); return; }
+    var dest = destOf(sh.siteId);
+    if (!dest) { alert("找不到這個出貨對象，可能已被刪除"); return; }
     var qty = totalQty(sh);
-    if (!confirm("確認出貨 " + sh.no + "？\n\n" + site.name + "　合計 " + qty + " 件\n\n"
-      + "本店庫存會扣掉，並記入該寄售點的在庫。")) return;
+    if (!confirm("確認出貨 " + sh.no + "？\n\n" + dest.name + "　合計 " + qty + " 件\n\n"
+      + (dest.kind === "store"
+          ? "本店庫存會扣掉，同時加到「" + dest.name + "」的庫存。"
+          : "本店庫存會扣掉，並記入該寄售點的在庫。"))) return;
+
+    if (dest.kind === "store") { shipToStore(sh, dest); return; }
+    var site = dest;
 
     var entries = [], delta = {}, now = new Date(), dateStr = localDate(now);
     (sh.items||[]).forEach(function(it){
@@ -10095,7 +10235,7 @@ function ShipmentPanel(props) {
   }
 
   function printShipment(sh) {
-    var site = (props.sites||[]).find(function(s){ return String(s.id)===String(sh.siteId); }) || {};
+    var site = destOf(sh.siteId) || {};
     var rows = (sh.items||[]).map(function(it, i){
       var p = productById[String(it.id)] || {};
       return '<tr>'
@@ -10190,7 +10330,7 @@ function ShipmentPanel(props) {
             <span style={{fontSize:11}}>按右上角「＋ 新增出貨單」開始</span>
           </div>
         ) : ships.map(function(sh){
-          var site = (props.sites||[]).find(function(s){ return String(s.id)===String(sh.siteId); }) || {};
+          var site = destOf(sh.siteId) || {};
           var stt = STATUS[sh.status] || STATUS.draft;
           var open = expanded === sh.no;
           return (
@@ -10359,10 +10499,21 @@ function ShipmentEditor(props) {
 
       <div style={{background:"#fff",border:"1px solid #e8e4de",borderRadius:12,padding:14}}>
         <div style={{display:"grid",gridTemplateColumns:"2fr 1fr 2fr",gap:10}}>
-          <div><label style={lbl}>寄售點</label>
+          <div><label style={lbl}>出貨給</label>
             <select style={inp} value={sh.siteId}
               onChange={function(e){ up({siteId:e.target.value}); }}>
-              {(props.sites||[]).map(function(s){ return <option key={s.id} value={s.id}>{s.name}</option>; })}
+              <optgroup label="寄售點">
+                {(props.sites||[]).map(function(s){
+                  return <option key={s.id} value={s.id}>{s.name}</option>;
+                })}
+              </optgroup>
+              <optgroup label="分店／市集">
+                {(props.storeList||[]).filter(function(st){
+                  return st.code !== props.currentStore;
+                }).map(function(st){
+                  return <option key={"store:"+st.code} value={"store:"+st.code}>{st.name}</option>;
+                })}
+              </optgroup>
             </select></div>
           <div><label style={lbl}>出貨日期</label>
             <input style={inp} type="date" value={sh.date}
@@ -11887,8 +12038,25 @@ function StockFlowPanel(props) {
   var qss = useState("全部");          var querySub = qss[0], setQuerySub = qss[1];
   var kws = useState("");              var keyword  = kws[0], setKeyword  = kws[1];
 
+  var fetchedRanges = useRef({});
   function doQuery(){
-    setQueryFrom(dateFrom); setQueryTo(dateTo); setQueryMain(selMain); setQuerySub(selSub); setQueried(true);
+    function show(){
+      setQueryFrom(dateFrom); setQueryTo(dateTo);
+      setQueryMain(selMain); setQuerySub(selSub); setQueried(true);
+    }
+    // 手上的資料夠不夠涵蓋這段期間？不夠就先自動向雲端補齊，
+    // 不用使用者自己判斷、自己按按鈕。同一個範圍一次開啟只補一次。
+    var ordDates = (orders||[]).map(function(o){ return o.date; }).filter(Boolean);
+    var logDates = (stockLog||[]).map(function(l){ return l.date; }).filter(Boolean);
+    var earliestOrd = ordDates.length ? ordDates.reduce(function(a,b){ return a<b?a:b; }) : null;
+    var earliestLog = logDates.length ? logDates.reduce(function(a,b){ return a<b?a:b; }) : null;
+    var short = (earliestOrd && dateFrom < earliestOrd) || (earliestLog && dateFrom < earliestLog);
+
+    if (short && !fetchedRanges.current[dateFrom + "~" + dateTo] && window.getFirebaseToken) {
+      loadFullRange({ silent:true, from:dateFrom, to:dateTo, then:show });
+      return;
+    }
+    show();
   }
   function quickRange(type){
     var t = new Date();
@@ -11928,14 +12096,21 @@ function StockFlowPanel(props) {
       if (!o.cartSnapshot) return;
       o.cartSnapshot.forEach(function(it){
         if (it.main === "業外收入") return;
-        var q = it.qty || 0;
-        if (it.id !== undefined && it.id !== null) {
-          orderSalesById[it.id] = (orderSalesById[it.id]||0) + q;
-        } else if (it.sku) {
-          // 只有沒記到商品 id 的舊訂單才進貨號備援。
-          // 否則貨號被重複使用時，舊商品的銷售會算到新商品頭上。
-          orderSalesBySku[it.sku] = (orderSalesBySku[it.sku]||0) + q;
-        }
+
+        // 組合商品要拆成各成分算。訂單裡只記了組合本身的 id，
+        // 但扣庫存扣的是成分，不拆的話庫存少了、銷售卻是 0。
+        // 用跟結帳扣庫存、庫存稽核同一個函式，確保三邊一致。
+        expandForStock(it).forEach(function(ln){
+          if (ln.main === "業外收入") return;
+          var q = Number(ln.qty) || 0;
+          if (ln.id !== undefined && ln.id !== null) {
+            orderSalesById[ln.id] = (orderSalesById[ln.id]||0) + q;
+          } else if (ln.sku) {
+            // 只有沒記到商品 id 的舊訂單才進貨號備援。
+            // 否則貨號被重複使用時，舊商品的銷售會算到新商品頭上。
+            orderSalesBySku[ln.sku] = (orderSalesBySku[ln.sku]||0) + q;
+          }
+        });
       });
     });
 
@@ -12122,6 +12297,79 @@ function StockFlowPanel(props) {
   var th  = {padding:"8px 6px",fontSize:11,color:"#7a7068",fontWeight:600,whiteSpace:"nowrap"};
   var td  = {padding:"7px 6px",fontSize:12,borderBottom:"1px solid #f0ede8",whiteSpace:"nowrap"};
 
+  // ── 載入完整年度資料 ────────────────────────────────────────
+  // 開機時訂單只從本機讀近 6 個月，異動明細本機只留 600 筆。
+  // 查整年的話前半年根本不在記憶體裡，進貨和銷售都會短少一大截。
+  // 這裡直接向雲端要查詢期間涵蓋的每個月訂單＋完整異動明細。
+  var ldf = useState(""); var loadingFull = ldf[0], setLoadingFull = ldf[1];
+  function loadFullRange(opts) {
+    opts = opts || {};
+    var silent = !!opts.silent;
+    if (!window.getFirebaseToken) { if(!silent) alert("沒有雲端連線"); return; }
+    var from = opts.from || activeFrom || dateFrom;
+    var to   = opts.to   || activeTo   || dateTo;
+    if (!from || !to) { if(!silent) alert("請先選好查詢起訖日期"); return; }
+
+    // 期間涵蓋的每個月份 key
+    var keys = [], d = new Date(from.slice(0,4), Number(from.slice(5,7))-1, 1);
+    var end = new Date(to.slice(0,4), Number(to.slice(5,7))-1, 1);
+    while (d <= end && keys.length < 36) {
+      keys.push("orders-" + d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"));
+      d = new Date(d.getFullYear(), d.getMonth()+1, 1);
+    }
+
+    if (!silent && !confirm("向雲端拿 " + from + " ～ " + to + " 的完整資料？\n\n"
+      + "・訂單 " + keys.length + " 個月份\n"
+      + "・庫存異動明細全部\n\n"
+      + "只放進記憶體，不會存到這台裝置，重新整理後恢復原狀。")) return;
+
+    setLoadingFull(silent ? "正在補齊這段期間的資料…" : "正在向雲端要資料…");
+    window.getFirebaseToken(function(token){
+      if (!token) { setLoadingFull(""); if(!silent) alert("取不到憑證"); return; }
+      var base = "https://chocoolee-pos-default-rtdb.firebaseio.com/chocoolee/";
+      var jobs = keys.map(function(k){
+        return fetch(base + k + ".json?auth=" + token)
+          .then(function(r){ return r.ok ? r.json() : null; })
+          .then(function(v){ return Array.isArray(v) ? v : (v ? Object.values(v) : []); })
+          .catch(function(){ return []; });
+      });
+      jobs.push(
+        fetch(base + "stocklog.json?auth=" + token)
+          .then(function(r){ return r.ok ? r.json() : null; })
+          .then(function(v){
+            var a = Array.isArray(v) ? v : (v ? Object.values(v) : []);
+            return a.filter(function(x){ return x && x.id !== undefined; });
+          })
+          .catch(function(){ return []; })
+      );
+
+      Promise.all(jobs).then(function(res){
+        var logs = res.pop() || [];
+        var ords = [];
+        res.forEach(function(a){ ords = ords.concat(a || []); });
+        ords = ords.filter(function(o){ return o && o.no; });
+
+        var rs = window.__reactSetters || {};
+        if (rs.ordersBulk) rs.ordersBulk(ords);
+        if (rs.stocklog && logs.length) rs.stocklog(logs);
+
+        setLoadingFull("");
+        fetchedRanges.current[from + "~" + to] = true;
+        if (silent) {
+          // 自動補的：資料進來後再算一次，使用者只會看到正確的數字
+          if (opts.then) setTimeout(opts.then, 0);
+        } else {
+          alert("已載入訂單 " + ords.length + " 筆、異動明細 " + logs.length + " 筆。\n\n"
+              + "請再按一次「查詢」，數字就會是完整的了。");
+        }
+      }).catch(function(){
+        setLoadingFull("");
+        if (silent) { if (opts.then) opts.then(); }
+        else alert("載入失敗，請檢查網路後再試");
+      });
+    });
+  }
+
   // 補一筆「盤點調整」把帳面差額補平。只寫記錄，不動庫存。
   function fixGap(r){
     if (!r || !r.gap) return;
@@ -12231,18 +12479,28 @@ function StockFlowPanel(props) {
         <button onClick={doQuery} style={{padding:"7px 20px",background:"#b8910a",border:"none",borderRadius:8,color:"#ffffff",fontSize:13,fontWeight:700,cursor:"pointer"}}>查詢</button>
       </div>
 
-      {/* 本機異動明細只留近期，查更早的期間會算不出進貨 */}
+      {/* 本機資料不夠時擋在前面：訂單只有近 6 個月、異動明細只留近期 */}
       {queried && (function(){
-        var dates = (stockLog||[]).map(function(l){ return l.date; }).filter(Boolean);
-        if (!dates.length) return null;
-        var earliest = dates.reduce(function(a,b){ return a<b?a:b; });
-        if (!activeFrom || activeFrom >= earliest) return null;
+        var logDates = (stockLog||[]).map(function(l){ return l.date; }).filter(Boolean);
+        var ordDates = (orders||[]).map(function(o){ return o.date; }).filter(Boolean);
+        var earliestLog = logDates.length ? logDates.reduce(function(a,b){ return a<b?a:b; }) : null;
+        var earliestOrd = ordDates.length ? ordDates.reduce(function(a,b){ return a<b?a:b; }) : null;
+        var logShort = earliestLog && activeFrom && activeFrom < earliestLog;
+        var ordShort = earliestOrd && activeFrom && activeFrom < earliestOrd;
+        if (!logShort && !ordShort) return null;
         return (
-          <div style={{margin:"0 0 10px",padding:"9px 12px",background:"#fdf4e8",
-            border:"1px solid #e8c88a",borderRadius:8,fontSize:12,color:"#8a5a10"}}>
-            ⚠️ 這台裝置的異動明細只到 <b>{earliest}</b>，你查的是 {activeFrom} 開始，
-            更早的進貨記錄不在本機，<b>進貨欄會是 0、數字會被算進期初</b>。
-            請先到「庫存異動明細」按「載入完整記錄」再查一次。
+          <div style={{margin:"0 0 10px",padding:"11px 13px",background:"#fdf4e8",
+            border:"1px solid #e8c88a",borderRadius:8,fontSize:12,color:"#8a5a10",lineHeight:1.8}}>
+            <div style={{fontWeight:700,marginBottom:4}}>⚠️ 這份報表的資料不完整</div>
+            你查的是 {activeFrom} 開始，但這台裝置手上只有：
+            {ordShort && <div>・訂單最早到 <b>{earliestOrd}</b>（開機只讀近 6 個月）→ <b>銷售會少算</b></div>}
+            {logShort && <div>・異動明細最早到 <b>{earliestLog}</b>（本機只留近期）→ <b>進貨會少算，數字被擠進期初</b></div>}
+            <button onClick={loadFullRange} disabled={!!loadingFull}
+              style={{marginTop:8,padding:"7px 15px",borderRadius:7,border:"none",
+                background: loadingFull ? "#c9c4bc" : "#8a5a10", color:"#fff",
+                fontSize:12,fontWeight:700,cursor: loadingFull ? "wait" : "pointer"}}>
+              {loadingFull || "↓ 向雲端拿完整資料"}
+            </button>
           </div>
         );
       })()}
@@ -13298,9 +13556,10 @@ window.cleanStorage = function(onLog) {
   //    （砍太兇會跟下載打架：下載存 2500、清理砍成 1500，資料永遠湊不齊）
   try {
     var sl = JSON.parse(localStorage.getItem("chocoolee-stocklog") || "[]");
-    if (sl.length > LOCAL_LOG_MAX) {
-      localStorage.setItem("chocoolee-stocklog", JSON.stringify(sl.slice(-LOCAL_LOG_MAX)));
-      say("庫存異動明細本機保留近 " + LOCAL_LOG_MAX + " 筆（原 " + sl.length + " 筆，雲端完整）");
+    var _lmax = getLogMax();
+    if (sl.length > _lmax) {
+      localStorage.setItem("chocoolee-stocklog", JSON.stringify(sl.slice(-_lmax)));
+      say("庫存異動明細本機保留近 " + _lmax + " 筆（原 " + sl.length + " 筆，雲端完整）");
     }
   } catch(e) {}
 
@@ -13568,13 +13827,70 @@ function isProductDeleted(product, deletedMap) {
   return true; // 已刪除
 }
 
+// ── 延遲推送 ─────────────────────────────────────────────────
+// 本機永遠立刻寫（資料不會掉），只有上雲端這段延後並合併。
+// 連點 10 次 +1 只會推一次，而不是跑 10 趟讀寫。
+var _pushTimers = {}, _pushPayload = {};
+function flushPush(key) {
+  var v = _pushPayload[key];
+  if (v === undefined) return;
+  delete _pushPayload[key];
+  if (_pushTimers[key]) { clearTimeout(_pushTimers[key]); delete _pushTimers[key]; }
+  try {
+    if (key === "stocklog" && window.pushStockLogMerged) {
+      window.pushStockLogMerged(typeof v === "string" ? JSON.parse(v) : v);
+    } else if (key === "stocks" && window.pushStocksMerged) {
+      window.pushStocksMerged(typeof v === "string" ? JSON.parse(v) : v);
+    } else if (window.pushToFirebase) {
+      window.pushToFirebase(key, typeof v === "string" ? v : JSON.stringify(v));
+    }
+  } catch(e) {}
+}
+function flushAllPush() { Object.keys(_pushPayload).forEach(flushPush); }
+function schedulePush(key, value) {
+  _pushPayload[key] = value;
+  if (_pushTimers[key]) clearTimeout(_pushTimers[key]);
+  _pushTimers[key] = setTimeout(function(){ flushPush(key); }, 2000);
+}
+// 關頁面、切到背景前一定要送出去，不然延遲中的變更會留在本機沒上雲
+if (typeof window !== "undefined") {
+  window.__flushPendingPush = flushAllPush;
+  window.addEventListener("beforeunload", flushAllPush);
+  document.addEventListener("visibilitychange", function(){
+    if (document.visibilityState === "hidden") flushAllPush();
+  });
+}
+
 function saveData(key, value) {
   try {
+    // 異動明細先切再序列化。以前是整包 stringify 完才 slice 再 stringify 一次，
+    // 幾千筆的陣列等於做兩次，連續調整庫存時卡頓就是從這裡來的。
+    if (key === "stocklog" && Array.isArray(value)) {
+      var _max = (typeof getLogMax === "function") ? getLogMax() : LOCAL_LOG_MAX;
+      if (value.length > _max) {
+        var _sliced = value.slice(-_max);
+        var _ser = JSON.stringify(_sliced);
+        window.__lastLocalWrite = Date.now();
+        if (window.storage) window.storage.set("chocoolee-stocklog", _ser).catch(function(){});
+        trySetItem("chocoolee-stocklog", _ser);
+        try { schedulePush("stocklog", value); } catch(e) {}   // 雲端仍是全量
+        return;
+      }
+    }
     var serialized = typeof value === "string" ? value : JSON.stringify(value);
 
     if (key === "products") {
       try {
         var prods = typeof value === "string" ? JSON.parse(value) : value;
+        // 絕大多數儲存（例如調庫存連帶更新 product.stock）根本沒有新圖片。
+        // 先掃一遍有沒有 data: 圖，沒有就直接用原本序列化的結果，
+        // 省掉整個陣列再 map 一次＋再 stringify 一次。
+        var hasInlineImg = false;
+        for (var _i = 0; _i < prods.length; _i++) {
+          var _p = prods[_i];
+          if (_p && _p.image && String(_p.image).indexOf("data:") === 0) { hasInlineImg = true; break; }
+        }
+        if (!hasInlineImg) throw "no-inline-image";
         var prodsNoImage = prods.map(function(p) {
           if (!p) return p;
           if (p.image && p.image.startsWith("data:")) {
@@ -13718,13 +14034,12 @@ function saveData(key, value) {
     }
     trySetItem("chocoolee-"+key, serialized);
     try {
-      // stocklog 和 stocks 用合併推送，避免多台裝置整包覆蓋
-      if (key === "stocklog" && window.pushStockLogMerged) {
-        var arr2 = typeof value === "string" ? JSON.parse(value) : value;
-        window.pushStockLogMerged(arr2);   // 推雲端用完整的，雲端永遠是全量
-      } else if (key === "stocks" && window.pushStocksMerged) {
-        var obj2 = typeof value === "string" ? JSON.parse(value) : value;
-        window.pushStocksMerged(obj2);
+      // stocklog 和 stocks 用合併推送，避免多台裝置整包覆蓋。
+      // 但推送很重（異動明細整包上傳、庫存還要先讀一次雲端），
+      // 連續調整庫存時每按一下都跑一次會明顯卡頓。
+      // 改成延遲 2 秒，期間再有變動就重新計時，最後只推一次。
+      if (key === "stocklog" || key === "stocks" || key === "products") {
+        schedulePush(key, serialized);
       } else if (window.pushToFirebase) {
         window.pushToFirebase(key, serialized);
       }
@@ -13864,6 +14179,22 @@ function POSSystem() {
 
     // 把 setters 註冊到 window，讓 Firebase SSE 即時更新 React state
     window.__reactSetters = {
+      // 進銷存查詢用：把雲端抓回來的歷史訂單整批放進記憶體。
+      // 不寫 localStorage —— 全年訂單可能好幾 MB，iPad 存不下。
+      ordersBulk: function(arr) {
+        if (!Array.isArray(arr)) return;
+        setOrders(function(prev){
+          var map = {};
+          (prev||[]).forEach(function(o){ if (o && o.no) map[o.no] = o; });
+          arr.forEach(function(o){
+            if (!o || !o.no) return;
+            var ex = map[o.no];
+            if (!ex || (o.updatedAt||"") > (ex.updatedAt||"")) map[o.no] = o;
+          });
+          return Object.keys(map).map(function(k){ return map[k]; })
+            .sort(function(a,b){ return (b.date+(b.time||"")).localeCompare(a.date+(a.time||"")); });
+        });
+      },
       members: function(val) {
         try {
           var arr = typeof val === "string" ? JSON.parse(val) : val;
@@ -14179,11 +14510,12 @@ function POSSystem() {
     });
     loadOne("members",    setMembers);
     loadOne("purchases",  setPurchases);
-    // 載入訂單：最近 6 個月（直接讀 localStorage，避免 loadOne 的雙重 parse 與計數問題）
+    // 載入訂單：依本機設定的月數（直接讀 localStorage，避免 loadOne 的雙重 parse 與計數問題）
     (function(){
       var now = new Date();
       var combined = [];
-      for (var mi = 0; mi < 6; mi++) {
+      var keepM = getKeepMonths();
+      for (var mi = 0; mi < keepM; mi++) {
         var d = new Date(now.getFullYear(), now.getMonth()-mi, 1);
         var key = "orders-"+d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0");
         var raw = localStorage.getItem("chocoolee-"+key);
@@ -14830,6 +15162,9 @@ function POSSystem() {
       var chk = JSON.parse(localStorage.getItem("chocoolee-orders") || "[]");
       orderSaved = chk.some(function(o){ return o && o.no === orderNo; });
     } catch(e) { orderSaved = false; }
+    // 結帳是關鍵動作，不等延遲推送的 2 秒，立刻把庫存和明細送上雲端
+    try { if (window.__flushPendingPush) setTimeout(window.__flushPendingPush, 0); } catch(e) {}
+
     if (!orderSaved) {
       // 再試一次：先清空間再存
       try {
@@ -14989,6 +15324,44 @@ function POSSystem() {
                   })}
                 </div>
               </div>
+
+              {/* 本機資料量：空間夠的裝置可以多存一點，查舊資料就不用每次向雲端拿 */}
+              {isManager && (
+                <div style={{padding:"10px 14px",borderBottom:"1px solid #f0ede8"}}>
+                  <div style={{fontSize:10,color:"#9a968e",marginBottom:5}}>這台裝置要存多少資料</div>
+                  <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                    {[{m:6,l:600,t:"精簡"},{m:12,l:3000,t:"一年"},{m:24,l:20000,t:"全部"}].map(function(opt){
+                      var cur = getKeepMonths() === opt.m;
+                      return (
+                        <div key={opt.m} onClick={function(){
+                            if (cur) return;
+                            if (!confirm("這台裝置改存「" + opt.t + "」？\n\n"
+                              + "・訂單保留 " + opt.m + " 個月\n"
+                              + "・庫存異動明細保留 " + opt.l.toLocaleString() + " 筆\n\n"
+                              + (opt.m >= 24
+                                  ? "⚠️ 很佔空間，只適合家裡的電腦。店裡 iPad 請用「精簡」。\n\n"
+                                  : "")
+                              + "頁面會重新載入。")) return;
+                            setKeepMonths(opt.m);
+                            try { localStorage.setItem("chocoolee-log-max", String(opt.l)); } catch(e) {}
+                            location.reload();
+                          }}
+                          style={{display:"flex",flexDirection:"column",padding:"5px 11px",borderRadius:9,
+                            cursor:cur?"default":"pointer",
+                            background:cur?"#fffef0":"#f0ede8",
+                            border:cur?"1px solid #b8910a":"1px solid #d8d4cc"}}>
+                          <span style={{fontSize:11,fontWeight:700,color:cur?"#b8910a":"#2a2520"}}>{opt.t}</span>
+                          <span style={{fontSize:9,color:"#9a968e"}}>{opt.m} 個月</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={{fontSize:9,color:"#9a968e",marginTop:5,lineHeight:1.7}}>
+                    存得少不影響查詢——進銷存查更早的期間時會自動向雲端補。
+                    店裡 iPad 建議維持「精簡」避免空間不足。
+                  </div>
+                </div>
+              )}
 
               {/* 分店（店長可切換本機店別/新增分店） */}
               {isManager && (
@@ -15830,6 +16203,19 @@ function POSSystem() {
               products={sharedProducts} stocks={sharedStocks}
               sites={consignSites} shipments={shipments} setShipments={saveShipments}
               isManager={isManager} currentStaff={currentStaff}
+              storeList={storeList} currentStore={currentStore}
+              applyStockDelta={function(delta, logs){
+                // 跨店出貨：對方店已確認收到，這裡只扣本店並寫兩邊的記錄
+                saveStocks(function(prev){
+                  var next = Object.assign({}, prev);
+                  Object.keys(delta).forEach(function(pid){
+                    var cur = next[pid] !== undefined ? next[pid] : 0;
+                    next[pid] = cur + delta[pid];
+                  });
+                  return next;
+                });
+                if (logs && logs.length) sharedAddLog(logs);
+              }}
               addConsignEntries={function(entries){
                 saveConsignLog(function(prev){ return (prev||[]).concat(entries); });
               }}
