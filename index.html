@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261206-2353 */window.__BUILD_VERSION="20261206-2353";</script>
+  <script>/* __BUILD_VERSION__:20261207-0017 */window.__BUILD_VERSION="20261207-0017";</script>
 </head>
 <body>
 
@@ -6198,6 +6198,7 @@ function PurchasePanel(props) {
   var setSharedStocks = props.setSharedStocks;
   var setSharedProducts = props.setSharedProducts;
   var sharedAddLog = props.sharedAddLog;
+  var stocks = props.sharedStocks || {};
 
   var sm = useState("list"); var mode = sm[0], setMode = sm[1]; // list / create / edit / receive / verify
   var ep = useState(null); var expandedPo = ep[0], setExpandedPo = ep[1];
@@ -6338,25 +6339,31 @@ function PurchasePanel(props) {
 
   function doDeletePurchase(po, reverse) {
     if (reverse && setSharedStocks) {
+      // 記錄要在 setState 外面先組好：React 18 的 updater 不是同步執行的，
+      // 在裡面 push、外面馬上送，送出去的會是空陣列（庫存回沖了卻查不到記錄）
       var logs = [];
       var now = new Date();
+      (po.items||[]).forEach(function(it){
+        var sq = Number(it.stockedQty)||0;
+        if (!sq || it.id === undefined) return;
+        var cur = (stocks && stocks[it.id] !== undefined) ? stocks[it.id] : 0;
+        logs.push({
+          id: Date.now() + Math.random() + "-" + it.id,
+          date: localDate(now), time: localTime(now),
+          productId: it.id, sku: it.sku || "", name: it.name || "",
+          main: it.main, sub: it.sub,
+          reason: "刪除採購單回沖（" + po.no + "）",
+          change: -sq, before: cur, after: cur - sq,
+          operator: currentStaff ? currentStaff.name : "—"
+        });
+      });
       setSharedStocks(function(prev){
         var next = Object.assign({}, prev);
         (po.items||[]).forEach(function(it){
           var sq = Number(it.stockedQty)||0;
           if (!sq || it.id === undefined) return;
           var cur = next[it.id] !== undefined ? next[it.id] : 0;
-          var after = cur - sq;
-          next[it.id] = after;
-          logs.push({
-            id: Date.now() + Math.random() + "-" + it.id,
-            date: localDate(now), time: localTime(now),
-            productId: it.id, sku: it.sku || "", name: it.name || "",
-            main: it.main, sub: it.sub,
-            reason: "刪除採購單回沖（" + po.no + "）",
-            change: -sq, before: cur, after: after,
-            operator: currentStaff ? currentStaff.name : "—"
-          });
+          next[it.id] = cur - sq;
         });
         return next;
       });
@@ -10508,11 +10515,17 @@ function ShipmentEditor(props) {
                 })}
               </optgroup>
               <optgroup label="分店／市集">
-                {(props.storeList||[]).filter(function(st){
-                  return st.code !== props.currentStore;
-                }).map(function(st){
-                  return <option key={"store:"+st.code} value={"store:"+st.code}>{st.name}</option>;
-                })}
+                {(function(){
+                  var others = (props.storeList||[]).filter(function(st){
+                    return st.code !== props.currentStore;
+                  });
+                  if (!others.length) {
+                    return <option value="" disabled>（還沒有其他分店，請先到選單→分店新增）</option>;
+                  }
+                  return others.map(function(st){
+                    return <option key={"store:"+st.code} value={"store:"+st.code}>{st.name}</option>;
+                  });
+                })()}
               </optgroup>
             </select></div>
           <div><label style={lbl}>出貨日期</label>
@@ -16236,23 +16249,30 @@ function POSSystem() {
                 saveConsignLog(function(prev){ return (prev||[]).concat(entries); });
               }}
               applyStock={function(delta, mode, siteName){
+                // ⚠️ 記錄要在 saveStocks 外面先組好。
+                // React 18 的 setState(fn) 不會當場執行 fn，它排進佇列等渲染時才跑，
+                // 所以如果在 updater 裡面 push、外面馬上送出，送出的會是空陣列
+                // —— 庫存扣了、異動明細卻一筆都沒有，進銷存的寄售欄自然是空的。
                 var logs = [], now = new Date();
+                Object.keys(delta).forEach(function(pid){
+                  var cur = (sharedStocks && sharedStocks[pid] !== undefined) ? sharedStocks[pid] : 0;
+                  var after = cur + delta[pid];
+                  var p = (sharedProducts||[]).find(function(x){ return String(x.id)===String(pid); }) || {};
+                  logs.push({
+                    id: Date.now() + Math.random() + "-" + pid,
+                    date: localDate(now), time: localTime(now),
+                    productId: pid, sku: p.sku||"", name: p.name||"",
+                    main: p.main, sub: p.sub,
+                    reason: "寄售出貨（" + siteName + "）",
+                    change: delta[pid], before: cur, after: after,
+                    operator: currentStaff ? currentStaff.name : "—"
+                  });
+                });
                 saveStocks(function(prev){
                   var next = Object.assign({}, prev);
                   Object.keys(delta).forEach(function(pid){
                     var cur = next[pid]!==undefined ? next[pid] : 0;
-                    var after = cur + delta[pid];
-                    next[pid] = after;
-                    var p = (sharedProducts||[]).find(function(x){ return String(x.id)===String(pid); }) || {};
-                    logs.push({
-                      id: Date.now() + Math.random() + "-" + pid,
-                      date: localDate(now), time: localTime(now),
-                      productId: pid, sku: p.sku||"", name: p.name||"",
-                      main: p.main, sub: p.sub,
-                      reason: "寄售出貨（" + siteName + "）",
-                      change: delta[pid], before: cur, after: after,
-                      operator: currentStaff ? currentStaff.name : "—"
-                    });
+                    next[pid] = cur + delta[pid];
                   });
                   return next;
                 });
@@ -16263,25 +16283,29 @@ function POSSystem() {
               sites={consignSites} setSites={saveConsignSites}
               log={consignLog} setLog={saveConsignLog}
               applyStock={function(delta, mode, siteName){
-                // 鋪貨扣本店庫存、退回加回；登錄銷售不動本店庫存
+                // 鋪貨扣本店庫存、退回加回；登錄銷售不動本店庫存。
+                // 記錄同樣要在 saveStocks 外面先組好（React 18 的 updater 不是同步執行的）
                 var logs = [];
                 var now = new Date();
+                Object.keys(delta).forEach(function(pid){
+                  var cur = (sharedStocks && sharedStocks[pid] !== undefined) ? sharedStocks[pid] : 0;
+                  var after = cur + delta[pid];
+                  var p = (sharedProducts||[]).find(function(x){ return String(x.id)===String(pid); }) || {};
+                  logs.push({
+                    id: Date.now() + Math.random() + "-" + pid,
+                    date: localDate(now), time: localTime(now),
+                    productId: pid, sku: p.sku||"", name: p.name||"",
+                    main: p.main, sub: p.sub,
+                    reason: (mode==="ship" ? "寄售鋪貨（" : "寄售退回（") + siteName + "）",
+                    change: delta[pid], before: cur, after: after,
+                    operator: currentStaff ? currentStaff.name : "—"
+                  });
+                });
                 saveStocks(function(prev){
                   var next = Object.assign({}, prev);
                   Object.keys(delta).forEach(function(pid){
                     var cur = next[pid]!==undefined ? next[pid] : 0;
-                    var after = cur + delta[pid];
-                    next[pid] = after;
-                    var p = (sharedProducts||[]).find(function(x){ return String(x.id)===String(pid); }) || {};
-                    logs.push({
-                      id: Date.now() + Math.random() + "-" + pid,
-                      date: localDate(now), time: localTime(now),
-                      productId: pid, sku: p.sku||"", name: p.name||"",
-                      main: p.main, sub: p.sub,
-                      reason: (mode==="ship" ? "寄售鋪貨（" : "寄售退回（") + siteName + "）",
-                      change: delta[pid], before: cur, after: after,
-                      operator: currentStaff ? currentStaff.name : "—"
-                    });
+                    next[pid] = cur + delta[pid];
                   });
                   return next;
                 });
@@ -16441,23 +16465,26 @@ function POSSystem() {
           if (!confirm("要把這 " + totalQty + " 件從庫存扣掉嗎？\n\n"
             + "系統會逐項扣除並寫入異動明細（原因：稽核補扣）。\n"
             + "請先確認架上實際數量，確定這些貨真的賣掉了。")) return;
+          // 記錄在 setState 外面先組好（React 18 的 updater 不是同步執行的）
           var logs = [];
           var now = new Date();
+          rows.forEach(function(r){
+            var cur = (sharedStocks && sharedStocks[r.id] !== undefined) ? sharedStocks[r.id] : 0;
+            logs.push({
+              id: Date.now() + Math.random() + "-" + r.id,
+              date: localDate(now), time: localTime(now),
+              productId: r.id, sku: r.sku||"", name: r.name||"",
+              main: r.main, sub: r.sub,
+              reason: "稽核補扣（訂單 " + r.orders.slice(0,3).join("、") + (r.orders.length>3?" 等":"") + "）",
+              change: -r.qty, before: cur, after: cur - r.qty,
+              operator: currentStaff ? currentStaff.name : "—"
+            });
+          });
           saveStocks(function(prev){
             var next = Object.assign({}, prev);
             rows.forEach(function(r){
               var cur = next[r.id] !== undefined ? next[r.id] : 0;
-              var after = cur - r.qty;
-              next[r.id] = after;
-              logs.push({
-                id: Date.now() + Math.random() + "-" + r.id,
-                date: localDate(now), time: localTime(now),
-                productId: r.id, sku: r.sku||"", name: r.name||"",
-                main: r.main, sub: r.sub,
-                reason: "稽核補扣（訂單 " + r.orders.slice(0,3).join("、") + (r.orders.length>3?" 等":"") + "）",
-                change: -r.qty, before: cur, after: after,
-                operator: currentStaff ? currentStaff.name : "—"
-              });
+              next[r.id] = cur - r.qty;
             });
             return next;
           });
