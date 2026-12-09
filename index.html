@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261210-0035 */window.__BUILD_VERSION="20261210-0035";</script>
+  <script>/* __BUILD_VERSION__:20261210-0051 */window.__BUILD_VERSION="20261210-0051";</script>
 </head>
 <body>
 
@@ -11974,7 +11974,9 @@ function ConsignSettlement(props) {
               g.items.forEach(function(item){
                 var inQty = g.dateCols.reduce(function(sum,dc){ return sum + (item.byDate[dc]||0); }, 0);
                 var fee   = item.soldQty * ((item.price||0) - (item.cost||0));   // 抽成金額
-                var check = item.initStock + inQty - item.soldQty;               // 驗算現有庫存
+                // 系統驗算＝期初＋進貨−銷售，正常要等於現有庫存。
+                // 實際盤點留白：印出來現場點完填回去，再用「匯入盤點」上傳校正。
+                var check = item.initStock + inQty - item.soldQty;
                 var row = [item.sku, item.name, item.curStock, item.price, item.cost, item.initStock];
                 if (g.dateCols.length) {
                   g.dateCols.forEach(function(dc){ var q=item.byDate[dc]; row.push(q?q:""); });
@@ -11983,7 +11985,7 @@ function ConsignSettlement(props) {
                 row.push(item.settlement || 0);
                 row.push(fee || 0);
                 row.push(check);
-                row.push("");        // 實際盤點：留白給你現場點完手寫
+                row.push("");
                 wsData.push(row);
               });
 
@@ -12018,7 +12020,8 @@ function ConsignSettlement(props) {
 
               var cols=[{wch:11},{wch:26},{wch:10},{wch:9},{wch:9},{wch:10}];
               for (var d2=0; d2<nDate; d2++) cols.push({wch:10});
-              cols.push({wch:10}); cols.push({wch:12}); cols.push({wch:12}); cols.push({wch:11}); cols.push({wch:11});
+              cols.push({wch:10}); cols.push({wch:12}); cols.push({wch:12});
+              cols.push({wch:10}); cols.push({wch:11});
               ws["!cols"]=cols;
               XLSX.utils.book_append_sheet(wb,ws,brand.substring(0,28));
             });
