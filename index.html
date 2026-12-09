@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261210-0051 */window.__BUILD_VERSION="20261210-0051";</script>
+  <script>/* __BUILD_VERSION__:20261210-0114 */window.__BUILD_VERSION="20261210-0114";</script>
 </head>
 <body>
 
@@ -11809,6 +11809,21 @@ function ConsignSettlement(props) {
       return o.status==="paid" && o.date>=activeFrom && o.date<=activeTo && o.cartSnapshot;
     }).forEach(function(o){
       o.cartSnapshot.forEach(function(item){
+        // 組合商品要拆成成分算，不然寄售品被放進福袋賣掉，
+        // 庫存扣了但這裡的銷售是 0，對帳單就少算廠商的貨款。
+        if (item.isBundle && item.components && item.components.length) {
+          var bq = Number(item.qty) || 1;
+          item.components.forEach(function(c){
+            if (!c || !c.sku) return;
+            if (!salesMap[c.sku]) salesMap[c.sku]={qty:0,rev:0};
+            var q = (Number(c.qty)||1) * bq;
+            salesMap[c.sku].qty += q;
+            // 組合是整組定價，成分沒有獨立售價，用商品自己的定價估算營業額
+            var pd = products.find(function(x){ return x.sku===c.sku; });
+            salesMap[c.sku].rev += (pd ? (pd.price||0) : 0) * q;
+          });
+          return;
+        }
         if (!salesMap[item.sku]) salesMap[item.sku]={qty:0,rev:0};
         salesMap[item.sku].qty += item.qty;
         salesMap[item.sku].rev += item.price * item.qty;
@@ -11868,18 +11883,23 @@ function ConsignSettlement(props) {
     var initStock  = getInitStock(p);
     var curStock   = stocks[p.id]!==undefined?stocks[p.id]:p.stock;
     // 收集該商品各「進貨日期」的進貨量（進貨/採購 = 正；退貨 = 負，都放在日期欄）
+    // 進貨歸進貨、退廠歸退廠。以前退貨被當成負數塞進進貨日期欄裡，
+    // 對帳時看不出到底是進了幾件還是退了幾件。
     var byDate = {};
+    var returnQty = 0;
     logs.forEach(function(l){
-      var isRestock = l.reason && (l.reason.indexOf("進貨")>=0 || l.reason.indexOf("採購")>=0);
-      var isReturn  = l.reason && l.reason.indexOf("退貨")>=0;
-      if (isRestock || isReturn) {
+      var rs = l.reason || "";
+      var isReturn  = rs.indexOf("退貨")>=0 || rs.indexOf("退廠")>=0;
+      var isRestock = !isReturn && (rs.indexOf("進貨")>=0 || rs.indexOf("採購")>=0);
+      if (isReturn) { returnQty += Math.abs(Number(l.change)||0); return; }
+      if (isRestock) {
         var dt = l.date;
         if (!byDate[dt]) byDate[dt] = 0;
-        byDate[dt] += isReturn ? -Math.abs(l.change) : Math.abs(l.change);
+        byDate[dt] += Math.abs(Number(l.change)||0);
         brandGroups[brand].restockDates[dt] = true; // 記錄此品牌有這個進貨日期
       }
     });
-    brandGroups[brand].items.push({sku:p.sku,name:p.name,price:p.price,cost:p.cost,soldQty:soldQty,revenue:revenue,settlement:settlement,logs:logs,initStock:initStock,curStock:curStock,byDate:byDate});
+    brandGroups[brand].items.push({sku:p.sku,name:p.name,price:p.price,cost:p.cost,soldQty:soldQty,revenue:revenue,settlement:settlement,logs:logs,initStock:initStock,curStock:curStock,byDate:byDate,returnQty:returnQty});
     brandGroups[brand].totalQty        += soldQty;
     brandGroups[brand].totalSettlement += settlement;
     brandGroups[brand].totalRevenue    += revenue;
@@ -11958,9 +11978,10 @@ function ConsignSettlement(props) {
               wsData.push(["品牌：" + brand]);
 
               // 第 3 列：主標題（進貨數跨多欄）
-              var h1 = ["貨號","品項","現有庫存","售價","進價","期初庫存","進貨數"];
+              // 欄位代號沿用原本對帳單的慣例：A=進價 B=銷售 C=進貨 D=期初
+              var h1 = ["貨號","品項","現有庫存(H)","售價(G)","進價(A)","期初庫存(D)","進貨數(C)"];
               for (var k=1; k<nDate; k++) h1.push("");
-              h1 = h1.concat(["銷售結算","結帳金額","抽成金額","系統驗算","實際盤點"]);
+              h1 = h1.concat(["退廠(E)","銷售結算(B)","結帳金額","抽成金額","其他異動(F)","系統驗算","實際盤點"]);
               wsData.push(h1);
 
               // 第 4 列：進貨日期
@@ -11968,22 +11989,32 @@ function ConsignSettlement(props) {
               if (g.dateCols.length) {
                 g.dateCols.forEach(function(dc){ h2.push(dc.slice(5).replace("-","/")); });
               } else { h2.push(""); }
-              h2 = h2.concat(["","","","",""]);
+              h2 = h2.concat(["","","","","","",""]);
               wsData.push(h2);
 
               g.items.forEach(function(item){
                 var inQty = g.dateCols.reduce(function(sum,dc){ return sum + (item.byDate[dc]||0); }, 0);
                 var fee   = item.soldQty * ((item.price||0) - (item.cost||0));   // 抽成金額
-                // 系統驗算＝期初＋進貨−銷售，正常要等於現有庫存。
-                // 實際盤點留白：印出來現場點完填回去，再用「匯入盤點」上傳校正。
-                var check = item.initStock + inQty - item.soldQty;
+                // 報損、盤點校正、調撥、轉樣品也會改庫存，但不屬於進貨也不屬於銷售。
+                // 不把它們算進來的話，驗算永遠跟現有庫存對不上。
+                var otherNet = 0;
+                (item.logs||[]).forEach(function(l){
+                  var rs = l.reason || "";
+                  if (rs.indexOf("進貨")>=0 || rs.indexOf("採購")>=0 || rs.indexOf("退貨")>=0) return; // 已在進貨欄
+                  if (rs.indexOf("銷售")>=0) return;   // 已用訂單算
+                  otherNet += Number(l.change) || 0;
+                });
+                // 系統驗算＝期初＋進貨−銷售＋其他異動，正常要等於現有庫存
+                var check = item.initStock + inQty - (item.returnQty||0) - item.soldQty + otherNet;
                 var row = [item.sku, item.name, item.curStock, item.price, item.cost, item.initStock];
                 if (g.dateCols.length) {
                   g.dateCols.forEach(function(dc){ var q=item.byDate[dc]; row.push(q?q:""); });
                 } else { row.push(""); }
+                row.push(item.returnQty || "");
                 row.push(item.soldQty || 0);
                 row.push(item.settlement || 0);
                 row.push(fee || 0);
+                row.push(otherNet || "");
                 row.push(check);
                 row.push("");
                 wsData.push(row);
@@ -11998,11 +12029,21 @@ function ConsignSettlement(props) {
                   foot.push(g.items.reduce(function(s,i){return s+(i.byDate[dc]||0);},0) || "");
                 });
               } else { foot.push(""); }
+              foot.push(g.items.reduce(function(s,i){return s+(i.returnQty||0);},0) || "");
               foot.push(g.totalQty);
               foot.push(g.totalSettlement);
               foot.push(g.items.reduce(function(s,i){ return s + i.soldQty*((i.price||0)-(i.cost||0)); },0));
-              foot.push(""); foot.push("");
+              foot.push(""); foot.push(""); foot.push("");
               wsData.push(foot);
+
+              // 公式說明：印出來對帳時雙方都看得懂數字怎麼來的
+              wsData.push([]);
+              wsData.push(["【公式】"]);
+              wsData.push(["結帳金額 ＝ B × A", "銷售結算 × 進價", "＝ 本期應付廠商貨款"]);
+              wsData.push(["抽成金額 ＝ B × (G − A)", "銷售結算 × (售價 − 進價)", "＝ 本期店內分潤"]);
+              wsData.push(["系統驗算 ＝ D ＋ C − E − B ＋ F", "期初 ＋ 進貨 − 退廠 − 銷售 ＋ 其他異動", "＝ 正常應等於現有庫存(H)"]);
+              wsData.push(["其他異動 F", "報損、盤點校正、調撥、轉樣品的淨額", ""]);
+              wsData.push(["實際盤點", "現場點完填這欄，存檔後用「匯入盤點」上傳校正庫存", ""]);
 
               var ws = XLSX.utils.aoa_to_sheet(wsData);
 
@@ -12013,15 +12054,24 @@ function ConsignSettlement(props) {
               ];
               [0,1,2,3,4,5].forEach(function(c){ merges.push({s:{r:2,c:c}, e:{r:3,c:c}}); });
               merges.push({s:{r:2,c:6}, e:{r:2,c:6+nDate-1}});          // 進貨數
-              [6+nDate, 7+nDate, 8+nDate, 9+nDate, 10+nDate].forEach(function(c){
+              [6+nDate, 7+nDate, 8+nDate, 9+nDate, 10+nDate, 11+nDate, 12+nDate].forEach(function(c){
                 merges.push({s:{r:2,c:c}, e:{r:3,c:c}});
               });
+              // 公式說明那幾列合併成整列
+              var fRow = wsData.length - 6;   // 【公式】那一列
+              for (var fi=0; fi<6; fi++) {
+                if (fi === 0) merges.push({s:{r:fRow,c:0}, e:{r:fRow,c:h1.length-1}});
+                else {
+                  merges.push({s:{r:fRow+fi,c:0}, e:{r:fRow+fi,c:2}});
+                  merges.push({s:{r:fRow+fi,c:3}, e:{r:fRow+fi,c:h1.length-1}});
+                }
+              }
               ws["!merges"] = merges;
 
               var cols=[{wch:11},{wch:26},{wch:10},{wch:9},{wch:9},{wch:10}];
               for (var d2=0; d2<nDate; d2++) cols.push({wch:10});
-              cols.push({wch:10}); cols.push({wch:12}); cols.push({wch:12});
-              cols.push({wch:10}); cols.push({wch:11});
+              cols.push({wch:9}); cols.push({wch:10}); cols.push({wch:12}); cols.push({wch:12});
+              cols.push({wch:10}); cols.push({wch:10}); cols.push({wch:11});
               ws["!cols"]=cols;
               XLSX.utils.book_append_sheet(wb,ws,brand.substring(0,28));
             });
@@ -12153,6 +12203,7 @@ function ConsignSettlement(props) {
                       {g.dateCols.map(function(dc){
                         return <th key={dc} style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de",background:"#eef7ee",color:"#2a7a2a",whiteSpace:"nowrap"}}>{dc.slice(5).replace("-","/")}<div style={{fontSize:8,fontWeight:400,color:"#7aaa7a"}}>進貨</div></th>;
                       })}
+                      <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de",color:"#c0302a"}}>退廠</th>
                       <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de"}}>銷售件數</th>
                       <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de"}}>期末庫存</th>
                       <th style={{padding:"6px 10px",textAlign:"right",borderBottom:"1px solid #e8e4de"}}>結算金額</th>
@@ -12174,13 +12225,14 @@ function ConsignSettlement(props) {
                             var q = item.byDate[dc];
                             return <td key={dc} style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #f0ede8",background:"#fafdfa",fontWeight:q?700:400,color:!q?"#d8d4cc":q>0?"#2a7a2a":"#c0302a"}}>{q?(q>0?"+"+q:q):"—"}</td>;
                           })}
+                          <td style={{padding:"6px 8px",textAlign:"center",fontWeight:item.returnQty?700:400,color:item.returnQty?"#c0302a":"#d8d4cc",borderBottom:"1px solid #f0ede8"}}>{item.returnQty?"−"+item.returnQty:"—"}</td>
                           <td style={{padding:"6px 8px",textAlign:"center",fontWeight:700,color:item.soldQty>0?"#3d9e32":"#c8c4bc",borderBottom:"1px solid #f0ede8"}}>{item.soldQty>0?item.soldQty:"—"}</td>
                           <td style={{padding:"6px 8px",textAlign:"center",color:"#7a7068",borderBottom:"1px solid #f0ede8"}}>{item.curStock}</td>
                           <td style={{padding:"6px 10px",textAlign:"right",fontWeight:700,color:item.settlement>0?"#b8910a":"#c8c4bc",borderBottom:"1px solid #f0ede8"}}>{item.settlement>0?"$"+item.settlement.toLocaleString():"—"}</td>
                         </tr>,
                         isOpen2 && item.logs.length>0 && (
                           <tr key={item.sku+"-log"}>
-                            <td colSpan={8+g.dateCols.length} style={{padding:"0 0 0 32px",background:"#f8f7f4",borderBottom:"1px solid #f0ede8"}}>
+                            <td colSpan={9+g.dateCols.length} style={{padding:"0 0 0 32px",background:"#f8f7f4",borderBottom:"1px solid #f0ede8"}}>
                               <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
                                 <tbody>
                                   {item.logs.map(function(l,li){
