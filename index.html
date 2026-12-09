@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261207-0114 */window.__BUILD_VERSION="20261207-0114";</script>
+  <script>/* __BUILD_VERSION__:20261210-0035 */window.__BUILD_VERSION="20261210-0035";</script>
 </head>
 <body>
 
@@ -11703,6 +11703,39 @@ function ConsignSettlement(props) {
   var m = String(today.getMonth()+1).padStart(2,"0");
   var d = String(today.getDate()).padStart(2,"0");
 
+  // ── 向雲端補完整記錄 ──────────────────────────────────────────
+  // 本機異動明細只留近 600 筆，查上個月以前的結算時，進貨記錄早就
+  // 不在本機了：進貨欄整排消失，期初也推不出來只好拿現在庫存頂，
+  // 結果期初跟期末一模一樣。
+  var lfs = useState(""); var loadingFull = lfs[0], setLoadingFull = lfs[1];
+  var fetchedFull = useRef(false);
+  function loadFullLog(silent, done) {
+    if (!window.getFirebaseToken) { if(!silent) alert("沒有雲端連線"); if(done) done(); return; }
+    setLoadingFull("正在向雲端拿完整記錄…");
+    var finished = false;
+    function finish(msg) {
+      if (finished) return; finished = true;
+      setLoadingFull("");
+      if (msg && !silent) alert(msg);
+      if (done) done();
+    }
+    setTimeout(function(){ finish(); }, 12000);   // 網路卡住也要放行
+    window.getFirebaseToken(function(token){
+      if (!token) { finish("取不到憑證"); return; }
+      fetch("https://chocoolee-pos-default-rtdb.firebaseio.com/chocoolee/stocklog.json?auth=" + token)
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(v){
+          var arr = Array.isArray(v) ? v : (v ? Object.values(v) : []);
+          arr = arr.filter(function(l){ return l && l.id !== undefined; });
+          var rs = window.__reactSetters || {};
+          if (rs.stocklog && arr.length) rs.stocklog(arr);
+          fetchedFull.current = true;
+          finish(silent ? null : "已載入 " + arr.length + " 筆完整記錄，請再查一次。");
+        })
+        .catch(function(){ finish("載入失敗，請檢查網路後再試"); });
+    });
+  }
+
   var dfs = useState(y+"-"+m+"-01"); var dateFrom = dfs[0], setDateFrom = dfs[1];
   var dts = useState(y+"-"+m+"-"+d); var dateTo   = dts[0], setDateTo   = dts[1];
   var bs  = useState("全部");        var selBrand = bs[0],  setSelBrand = bs[1];
@@ -11735,11 +11768,27 @@ function ConsignSettlement(props) {
     setDateFrom(from); setDateTo(to);
     setQueryFrom(from); setQueryTo(to); setQueryBrand(selBrand);
     setQueried(true); setExpanded({});
+    if (!fetchedFull.current) {
+      var e2 = null;
+      (stockLog||[]).forEach(function(l){
+        if (l && l.date && (e2 === null || l.date < e2)) e2 = l.date;
+      });
+      if (e2 && from < e2) loadFullLog(true);
+    }
   }
 
   function doQuery() {
     setQueryFrom(dateFrom); setQueryTo(dateTo); setQueryBrand(selBrand);
     setQueried(true); setExpanded({});
+    // 本機記錄不夠就自動去雲端補。先顯示再補，資料回來畫面會自己重算，
+    // 補失敗也至少看得到手上這段的數字，不會一片空白。
+    if (!fetchedFull.current) {
+      var earliest = null;
+      (stockLog||[]).forEach(function(l){
+        if (l && l.date && (earliest === null || l.date < earliest)) earliest = l.date;
+      });
+      if (earliest && dateFrom < earliest) loadFullLog(true);
+    }
   }
 
   function toggleBrand(brand) {
@@ -11781,6 +11830,8 @@ function ConsignSettlement(props) {
     });
   }
 
+  // 哪些品項的期初是「查不到記錄只好拿現在庫存頂」的
+  var initGuessed = [];
   function getInitStock(p) {
     if (!activeFrom) return stocks[p.id]!==undefined ? stocks[p.id] : p.stock;
     // 期初庫存 = 查詢期間「第一筆異動的 before 值」（異動前的庫存就是期初）
@@ -11799,9 +11850,11 @@ function ConsignSettlement(props) {
       return l.sku===p.sku && l.date<activeFrom;
     }).sort(function(a,b){ return (a.date+(a.time||""))>(b.date+(b.time||""))?-1:1; });
     if (before.length>0 && before[0].after!==undefined) return before[0].after;
-    // 都沒有：用目前庫存
+    // 都沒有記錄：只能拿現在庫存頂，但這會讓期初＝期末，要讓使用者看得出來
+    initGuessed.push(p.sku);
     return stocks[p.id]!==undefined ? stocks[p.id] : p.stock;
   }
+
 
   var brandGroups = {};
   var filteredProds = activeBrand==="全部" ? consignProds : consignProds.filter(function(p){return p.sub===activeBrand;});
@@ -11858,34 +11911,114 @@ function ConsignSettlement(props) {
   return (
     <div style={{display:"flex",flexDirection:"column",gap:10,height:"100%",overflow:"hidden"}}>
 
+      {queried && initGuessed.length > 0 && (
+        <div style={{background:"#fdf4e8",border:"1px solid #e8c88a",borderRadius:10,
+          padding:"10px 13px",fontSize:12,color:"#8a5a10",lineHeight:1.8,flexShrink:0}}>
+          <b>⚠️ 有 {initGuessed.length} 項的期初庫存是推不出來的</b>
+          <div style={{fontSize:11,marginTop:2}}>
+            這台裝置的異動明細只留近期，查詢期間的進貨記錄不在本機，
+            所以<b>進貨欄會缺漏、期初只能拿現在庫存頂（因此期初＝期末）</b>。
+          </div>
+          <button onClick={function(){ loadFullLog(false); }} disabled={!!loadingFull}
+            style={{marginTop:7,padding:"6px 14px",borderRadius:7,border:"none",
+              background: loadingFull ? "#c9c4bc" : "#8a5a10", color:"#fff",
+              fontSize:12,fontWeight:700,cursor: loadingFull ? "wait" : "pointer"}}>
+            {loadingFull || "↓ 向雲端拿完整記錄"}
+          </button>
+        </div>
+      )}
+
       {/* 設定列 */}
       <div style={{background:"#ffffff",border:"1px solid #e8e4de",borderRadius:11,padding:"12px 16px",flexShrink:0}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-          <div style={{fontSize:14,fontWeight:700,color:"#2a2520"}}>❋ 寄售品牌結算報表</div>
+          <div style={{display:"flex",alignItems:"center",gap:9}}>
+            <span style={{fontSize:14,fontWeight:700,color:"#2a2520"}}>❋ 寄售品牌結算報表</span>
+            <button onClick={function(){ loadFullLog(false); }} disabled={!!loadingFull}
+              title="本機只留近期記錄，查上個月以前要先向雲端拿完整的"
+              style={{padding:"5px 11px",borderRadius:6,border:"1px solid #8a5a10",background:"#fff",
+                color:"#8a5a10",fontSize:11,fontWeight:700,
+                cursor: loadingFull ? "wait" : "pointer",whiteSpace:"nowrap"}}>
+              {loadingFull || "↓ 完整記錄"}
+            </button>
+          </div>
           <button onClick={function(){
             var wb=XLSX.utils.book_new();
             var period=(queryFrom||dateFrom)+" ~ "+(queryTo||dateTo);
             displayBrands.forEach(function(brand){
               var g=brandGroups[brand]; if(!g)return;
-              var dateHdrs = g.dateCols.map(function(dc){return dc.slice(5).replace("-","/");});
-              var header = ["貨號","商品名稱","結算單價","期初庫存"].concat(dateHdrs).concat(["銷售件數","期末庫存","結算金額"]);
-              var wsData=[[brand],[period],[],header];
+              // ── 廠商對帳單格式 ─────────────────────────────────────
+              // 比照手工對帳單：雙列表頭，進貨數底下掛各次進貨日期。
+              // 結帳金額＝銷售×進價（付廠商）；抽成金額＝銷售×(售價−進價)（店裡賺的）
+              var nDate = g.dateCols.length || 1;
+              var periodLabel = (queryFrom||dateFrom).slice(5).replace("-","/")
+                              + "-" + (queryTo||dateTo).slice(5).replace("-","/");
+
+              var wsData = [];
+              wsData.push(["巧克莉莉選物店 " + periodLabel + " 對帳單"]);
+              wsData.push(["品牌：" + brand]);
+
+              // 第 3 列：主標題（進貨數跨多欄）
+              var h1 = ["貨號","品項","現有庫存","售價","進價","期初庫存","進貨數"];
+              for (var k=1; k<nDate; k++) h1.push("");
+              h1 = h1.concat(["銷售結算","結帳金額","抽成金額","系統驗算","實際盤點"]);
+              wsData.push(h1);
+
+              // 第 4 列：進貨日期
+              var h2 = ["","","","","",""];
+              if (g.dateCols.length) {
+                g.dateCols.forEach(function(dc){ h2.push(dc.slice(5).replace("-","/")); });
+              } else { h2.push(""); }
+              h2 = h2.concat(["","","","",""]);
+              wsData.push(h2);
+
               g.items.forEach(function(item){
-                var row=[item.sku,item.name,item.cost,item.initStock];
-                g.dateCols.forEach(function(dc){ var q=item.byDate[dc]; row.push(q?q:""); });
-                row.push(item.soldQty>0?item.soldQty:"—");
-                row.push(item.curStock);
-                row.push(item.settlement>0?item.settlement:"—");
+                var inQty = g.dateCols.reduce(function(sum,dc){ return sum + (item.byDate[dc]||0); }, 0);
+                var fee   = item.soldQty * ((item.price||0) - (item.cost||0));   // 抽成金額
+                var check = item.initStock + inQty - item.soldQty;               // 驗算現有庫存
+                var row = [item.sku, item.name, item.curStock, item.price, item.cost, item.initStock];
+                if (g.dateCols.length) {
+                  g.dateCols.forEach(function(dc){ var q=item.byDate[dc]; row.push(q?q:""); });
+                } else { row.push(""); }
+                row.push(item.soldQty || 0);
+                row.push(item.settlement || 0);
+                row.push(fee || 0);
+                row.push(check);
+                row.push("");        // 實際盤點：留白給你現場點完手寫
                 wsData.push(row);
               });
-              var footer=["","合計","",""];
-              g.dateCols.forEach(function(dc){ var cs=g.items.reduce(function(s,i){return s+(i.byDate[dc]||0);},0); footer.push(cs||""); });
-              footer.push(g.totalQty); footer.push(g.items.reduce(function(s,i){return s+i.curStock;},0)); footer.push(g.totalSettlement);
-              wsData.push(footer);
-              var ws=XLSX.utils.aoa_to_sheet(wsData);
-              var cols=[{wch:10},{wch:28},{wch:10},{wch:10}];
-              g.dateCols.forEach(function(){cols.push({wch:8});});
-              cols.push({wch:10}); cols.push({wch:10}); cols.push({wch:12});
+
+              // 合計
+              var foot = ["合計","",
+                g.items.reduce(function(s,i){return s+i.curStock;},0), "", "",
+                g.items.reduce(function(s,i){return s+i.initStock;},0)];
+              if (g.dateCols.length) {
+                g.dateCols.forEach(function(dc){
+                  foot.push(g.items.reduce(function(s,i){return s+(i.byDate[dc]||0);},0) || "");
+                });
+              } else { foot.push(""); }
+              foot.push(g.totalQty);
+              foot.push(g.totalSettlement);
+              foot.push(g.items.reduce(function(s,i){ return s + i.soldQty*((i.price||0)-(i.cost||0)); },0));
+              foot.push(""); foot.push("");
+              wsData.push(foot);
+
+              var ws = XLSX.utils.aoa_to_sheet(wsData);
+
+              // 合併：標題、品牌、固定欄位的雙列表頭、進貨數橫跨日期欄
+              var merges = [
+                {s:{r:0,c:0}, e:{r:0,c:h1.length-1}},
+                {s:{r:1,c:0}, e:{r:1,c:h1.length-1}}
+              ];
+              [0,1,2,3,4,5].forEach(function(c){ merges.push({s:{r:2,c:c}, e:{r:3,c:c}}); });
+              merges.push({s:{r:2,c:6}, e:{r:2,c:6+nDate-1}});          // 進貨數
+              [6+nDate, 7+nDate, 8+nDate, 9+nDate, 10+nDate].forEach(function(c){
+                merges.push({s:{r:2,c:c}, e:{r:3,c:c}});
+              });
+              ws["!merges"] = merges;
+
+              var cols=[{wch:11},{wch:26},{wch:10},{wch:9},{wch:9},{wch:10}];
+              for (var d2=0; d2<nDate; d2++) cols.push({wch:10});
+              cols.push({wch:10}); cols.push({wch:12}); cols.push({wch:12}); cols.push({wch:11}); cols.push({wch:11});
               ws["!cols"]=cols;
               XLSX.utils.book_append_sheet(wb,ws,brand.substring(0,28));
             });
