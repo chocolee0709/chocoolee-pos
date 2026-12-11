@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261211-1643 */window.__BUILD_VERSION="20261211-1643";</script>
+  <script>/* __BUILD_VERSION__:20261211-2356 */window.__BUILD_VERSION="20261211-2356";</script>
 </head>
 <body>
 
@@ -11919,7 +11919,22 @@ function ConsignSettlement(props) {
         brandGroups[brand].restockDates[dt] = true; // 記錄此品牌有這個進貨日期
       }
     });
-    brandGroups[brand].items.push({sku:p.sku,name:p.name,price:p.price,cost:p.cost,soldQty:soldQty,revenue:revenue,settlement:settlement,logs:logs,initStock:initStock,curStock:curStock,byDate:byDate,returnQty:returnQty});
+    // 期末庫存要用算的：期初 ＋ 進貨 − 退廠 − 銷售 ＋ 其他異動。
+    // 以前這一欄直接顯示 curStock（今天的實際庫存），所以永遠對不起來。
+    var inQtyTotal = 0;
+    Object.keys(byDate).forEach(function(d){ inQtyTotal += byDate[d]; });
+    var otherNetTotal = 0;
+    logs.forEach(function(l){
+      var rr = l.reason || "";
+      if (rr.indexOf("進貨")>=0 || rr.indexOf("採購")>=0
+          || rr.indexOf("新品上架")>=0 || rr.indexOf("批次新增")>=0) return;
+      if (rr.indexOf("退貨")>=0 || rr.indexOf("退廠")>=0) return;
+      if (rr.indexOf("銷售")>=0) return;
+      otherNetTotal += Number(l.change) || 0;
+    });
+    var endStock = initStock + inQtyTotal - returnQty - soldQty + otherNetTotal;
+
+    brandGroups[brand].items.push({sku:p.sku,name:p.name,price:p.price,cost:p.cost,soldQty:soldQty,revenue:revenue,settlement:settlement,logs:logs,initStock:initStock,curStock:curStock,byDate:byDate,returnQty:returnQty,inQty:inQtyTotal,otherNet:otherNetTotal,endStock:endStock});
     brandGroups[brand].totalQty        += soldQty;
     brandGroups[brand].totalSettlement += settlement;
     brandGroups[brand].totalRevenue    += revenue;
@@ -12001,7 +12016,7 @@ function ConsignSettlement(props) {
               // 欄位代號沿用原本對帳單的慣例：A=進價 B=銷售 C=進貨 D=期初
               var h1 = ["貨號","品項","現有庫存(H)","售價(G)","進價(A)","期初庫存(D)","進貨數(C)"];
               for (var k=1; k<nDate; k++) h1.push("");
-              h1 = h1.concat(["退廠(E)","銷售結算(B)","結帳金額","抽成金額","其他異動(F)","系統驗算","實際盤點"]);
+              h1 = h1.concat(["退廠(E)","銷售結算(B)","結帳金額","抽成金額","其他異動(F)","期末庫存","實際盤點"]);
               wsData.push(h1);
 
               // 第 4 列：進貨日期
@@ -12028,7 +12043,9 @@ function ConsignSettlement(props) {
                   otherNet += Number(l.change) || 0;
                 });
                 // 系統驗算＝期初＋進貨−銷售＋其他異動，正常要等於現有庫存
-                var check = item.initStock + inQty - (item.returnQty||0) - item.soldQty + otherNet;
+                var check = (item.endStock !== undefined)
+                  ? item.endStock
+                  : (item.initStock + inQty - (item.returnQty||0) - item.soldQty + otherNet);
                 var row = [item.sku, item.name, item.curStock, item.price, item.cost, item.initStock];
                 if (g.dateCols.length) {
                   g.dateCols.forEach(function(dc){ var q=item.byDate[dc]; row.push(q?q:""); });
@@ -12064,7 +12081,7 @@ function ConsignSettlement(props) {
               wsData.push(["【公式】"]);
               wsData.push(["結帳金額 ＝ B × A", "銷售結算 × 進價", "＝ 本期應付廠商貨款"]);
               wsData.push(["抽成金額 ＝ B × (G − A)", "銷售結算 × (售價 − 進價)", "＝ 本期店內分潤"]);
-              wsData.push(["系統驗算 ＝ D ＋ C − E − B ＋ F", "期初 ＋ 進貨 − 退廠 − 銷售 ＋ 其他異動", "＝ 正常應等於現有庫存(H)"]);
+              wsData.push(["期末庫存 ＝ D ＋ C − E − B ＋ F", "期初 ＋ 進貨 − 退廠 − 銷售 ＋ 其他異動", "＝ 正常應等於現有庫存(H)"]);
               wsData.push(["其他異動 F", "報損、盤點校正、調撥、轉樣品的淨額", ""]);
               wsData.push(["實際盤點", "現場點完填這欄，存檔後用「匯入盤點」上傳校正庫存", ""]);
 
@@ -12228,7 +12245,9 @@ function ConsignSettlement(props) {
                       })}
                       <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de",color:"#c0302a"}}>退廠</th>
                       <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de"}}>銷售件數</th>
-                      <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de"}}>期末庫存</th>
+                      <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de"}}>其他異動</th>
+                      <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de",fontWeight:800}}>期末庫存</th>
+                      <th style={{padding:"6px 8px",textAlign:"center",borderBottom:"1px solid #e8e4de",fontSize:10,color:"#9a968e"}}>現有庫存</th>
                       <th style={{padding:"6px 10px",textAlign:"right",borderBottom:"1px solid #e8e4de"}}>結算金額</th>
                     </tr>
                   </thead>
@@ -12250,12 +12269,15 @@ function ConsignSettlement(props) {
                           })}
                           <td style={{padding:"6px 8px",textAlign:"center",fontWeight:item.returnQty?700:400,color:item.returnQty?"#c0302a":"#d8d4cc",borderBottom:"1px solid #f0ede8"}}>{item.returnQty?"−"+item.returnQty:"—"}</td>
                           <td style={{padding:"6px 8px",textAlign:"center",fontWeight:700,color:item.soldQty>0?"#3d9e32":"#c8c4bc",borderBottom:"1px solid #f0ede8"}}>{item.soldQty>0?item.soldQty:"—"}</td>
-                          <td style={{padding:"6px 8px",textAlign:"center",color:"#7a7068",borderBottom:"1px solid #f0ede8"}}>{item.curStock}</td>
+                          <td style={{padding:"6px 8px",textAlign:"center",fontSize:11,fontWeight:item.otherNet?700:400,color:item.otherNet?"#8a5a10":"#d8d4cc",borderBottom:"1px solid #f0ede8"}}>{item.otherNet?(item.otherNet>0?"+"+item.otherNet:item.otherNet):"—"}</td>
+                          <td style={{padding:"6px 8px",textAlign:"center",fontWeight:800,color:"#2a2520",borderBottom:"1px solid #f0ede8"}}>{item.endStock}</td>
+                          <td style={{padding:"6px 8px",textAlign:"center",fontSize:11,color:item.endStock!==item.curStock?"#b3261e":"#9a968e",fontWeight:item.endStock!==item.curStock?700:400,borderBottom:"1px solid #f0ede8"}}
+                            title={item.endStock!==item.curStock?("算出來是 "+item.endStock+"，實際是 "+item.curStock):""}>{item.curStock}</td>
                           <td style={{padding:"6px 10px",textAlign:"right",fontWeight:700,color:item.settlement>0?"#b8910a":"#c8c4bc",borderBottom:"1px solid #f0ede8"}}>{item.settlement>0?"$"+item.settlement.toLocaleString():"—"}</td>
                         </tr>,
                         isOpen2 && item.logs.length>0 && (
                           <tr key={item.sku+"-log"}>
-                            <td colSpan={9+g.dateCols.length} style={{padding:"0 0 0 32px",background:"#f8f7f4",borderBottom:"1px solid #f0ede8"}}>
+                            <td colSpan={11+g.dateCols.length} style={{padding:"0 0 0 32px",background:"#f8f7f4",borderBottom:"1px solid #f0ede8"}}>
                               <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
                                 <tbody>
                                   {item.logs.map(function(l,li){
@@ -12680,35 +12702,6 @@ function StockFlowPanel(props) {
     });
   }
 
-  // 補一筆「盤點調整」把帳面差額補平。只寫記錄，不動庫存。
-  function fixGap(r){
-    if (!r || !r.gap) return;
-    if (!addLog) { alert("這個畫面沒有寫入記錄的權限"); return; }
-    var pd = products.filter(function(p){ return p.sku === r.sku; })[0];
-    if (!pd) { alert("找不到這支商品"); return; }
-    var ok = confirm(
-      r.sku + "　" + r.name + "\n\n"
-      + "帳面算出來：" + r.endStock + "\n"
-      + "現在庫存：　" + r.curStock + "\n"
-      + "差額：　　　" + (r.gap>0?"+":"") + r.gap + "\n\n"
-      + "要補一筆「盤點調整 " + (r.gap>0?"+":"") + r.gap + "」到異動明細嗎？\n\n"
-      + "⚠️ 庫存數字不會改變，還是 " + r.curStock + "。\n"
-      + "這筆記錄只是用來解釋差額，讓帳面對得起來。"
-    );
-    if (!ok) return;
-    var nd = new Date();
-    var ds = nd.getFullYear()+"-"+String(nd.getMonth()+1).padStart(2,"0")+"-"+String(nd.getDate()).padStart(2,"0");
-    var ts = String(nd.getHours()).padStart(2,"0")+":"+String(nd.getMinutes()).padStart(2,"0");
-    addLog({
-      id: Date.now()+Math.random(), date: ds, time: ts,
-      productId: pd.id, sku: pd.sku, name: pd.name, main: pd.main, sub: pd.sub,
-      reason: "盤點調整（補平進銷存差額）",
-      change: r.gap, before: r.endStock, after: r.curStock,
-      operator: currentStaff ? currentStaff.name : "—"
-    });
-    alert("已補上記錄。庫存維持 " + r.curStock + "，沒有變動。\n\n請再按一次「查詢」看結果。");
-  }
-
   function exportExcel(){
     if(!queried || rows.length===0){ alert("請先查詢，且需有資料才能匯出"); return; }
     var aoa=[["進銷存報表"],[activeFrom+" ~ "+activeTo+"　分類："+activeMain+(activeSub!=="全部"?" / "+activeSub:"")],[],
@@ -12844,7 +12837,6 @@ function StockFlowPanel(props) {
                 <th style={Object.assign({},th,{textAlign:"center"})}>其他±</th>
                 <th style={Object.assign({},th,{textAlign:"center",fontWeight:800})}>期末</th>
                 <th style={Object.assign({},th,{textAlign:"center",fontSize:10,color:"#9a968e"})}>現在庫存</th>
-                <th style={Object.assign({},th,{textAlign:"center",fontSize:10,color:"#9a968e"})}>盤點調整</th>
               </tr>
             </thead>
             <tbody>
@@ -12877,17 +12869,6 @@ function StockFlowPanel(props) {
                       title={r.gap?("帳上算出來是 "+r.endStock+"，實際庫存 "+r.curStock+"，差 "+(r.gap>0?"+":"")+r.gap):""}>
                       {r.curStock}{r.gap?(r.gap>0?" (+"+r.gap+")":" ("+r.gap+")"):""}
                     </td>
-                    <td style={Object.assign({},td,{textAlign:"center"})}>
-                      {r.gap ? (
-                        <button onClick={function(){ fixGap(r); }}
-                          title="補一筆盤點調整記錄，庫存不會變"
-                          style={{padding:"3px 9px",fontSize:10,borderRadius:5,cursor:"pointer",
-                            border:"1px solid #d8c8a0",background:"#fdf8ec",color:"#8a6a10",
-                            whiteSpace:"nowrap"}}>
-                          補平
-                        </button>
-                      ) : <span style={{color:"#e0dcd4",fontSize:11}}>—</span>}
-                    </td>
                   </tr>
                 );
               })}
@@ -12907,7 +12888,6 @@ function StockFlowPanel(props) {
                 <td style={Object.assign({},td,{textAlign:"center"})}>—</td>
                 <td style={Object.assign({},td,{textAlign:"center",fontWeight:800})}>{totalEnd}</td>
                 <td style={Object.assign({},td,{textAlign:"center",fontSize:11})}>{totalCur}</td>
-                <td style={Object.assign({},td,{textAlign:"center"})}>—</td>
               </tr>
             </tfoot>
           </table>
