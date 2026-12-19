@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261211-2356 */window.__BUILD_VERSION="20261211-2356";</script>
+  <script>/* __BUILD_VERSION__:20261219-1458 */window.__BUILD_VERSION="20261219-1458";</script>
 </head>
 <body>
 
@@ -4748,7 +4748,77 @@ function OrdersDrawer(props) {
   var setSharedStocks = props.setSharedStocks;
   var stocks = props.sharedStocks || {};
   var sharedAddLog = props.sharedAddLog;
+  var members = props.members || [];
+  var setMembers = props.setMembers;
   var today = localDate();
+
+  // ── 補綁會員 ────────────────────────────────────────────────
+  // 結帳時忘了 key 電話的訂單，事後補上去。
+  // 金額和次數一律從訂單推，所以補綁之後「重算消費」也會算到，不會跑掉。
+  function digitsOnly(x){ return String(x||"").split("").filter(function(c){return c>="0"&&c<="9";}).join(""); }
+  function bindMember(o) {
+    if (!setMembers) { alert("這個畫面沒有會員資料"); return; }
+    var input = prompt("輸入會員電話或姓名，補綁到訂單 " + o.no + "\n（金額 $" + (o.total||0).toLocaleString() + "）");
+    if (!input) return;
+    var q = String(input).trim();
+    var qd = digitsOnly(q);
+    var hit = null;
+    if (qd.length >= 8) {
+      hit = members.filter(function(m){
+        var md = digitsOnly(m.phone);
+        return md && (md === qd || md.endsWith(qd) || qd.endsWith(md));
+      })[0];
+    }
+    if (!hit) hit = members.filter(function(m){ return m.name === q; })[0];
+    if (!hit) {
+      var cands = members.filter(function(m){ return String(m.name||"").indexOf(q) >= 0; });
+      if (cands.length === 1) hit = cands[0];
+      else if (cands.length > 1) {
+        alert("找到 " + cands.length + " 位符合的會員：\n\n"
+            + cands.slice(0,8).map(function(m){ return "・" + m.name + "　" + m.phone; }).join("\n")
+            + "\n\n請改用完整電話號碼指定。");
+        return;
+      }
+    }
+    if (!hit) { alert("找不到這位會員。\n\n請先到「會員」新增，再回來補綁。"); return; }
+
+    var amt = Number(o.total) || 0;
+    var newSpent  = (Number(hit.spent)||0) + amt;
+    var newVisits = (Number(hit.visits)||0) + 1;
+    var newHigh   = (Number(hit.highCount)||0) + (amt >= VIP_SINGLE ? 1 : 0);
+    if (!confirm(
+      "把訂單 " + o.no + "（$" + amt.toLocaleString() + "）補綁給：\n\n"
+      + "　" + hit.name + "　" + hit.phone + "\n\n"
+      + "累積消費　$" + (Number(hit.spent)||0).toLocaleString() + " → $" + newSpent.toLocaleString() + "\n"
+      + "消費次數　" + (Number(hit.visits)||0) + " → " + newVisits + " 次\n\n"
+      + "確定要補綁嗎？"
+    )) return;
+
+    var now = new Date().toISOString();
+    setOrders(function(prev){
+      return (prev||[]).map(function(x){
+        if (!x || x.no !== o.no) return x;
+        return Object.assign({}, x, {
+          member: hit.name, memberId: hit.id,
+          phone: x.phone || hit.phone,
+          memberBoundAt: now,
+          memberBoundBy: props.currentStaff ? props.currentStaff.name : "—"
+        });
+      });
+    });
+    setMembers(function(prev){
+      return (prev||[]).map(function(m){
+        if (!m || String(m.id) !== String(hit.id)) return m;
+        return Object.assign({}, m, {
+          spent: newSpent, visits: newVisits, highCount: newHigh,
+          level: calcLevel(newSpent, newHigh), points: calcPoints(newSpent),
+          lastVisit: (o.date > (m.lastVisit||"")) ? o.date : m.lastVisit,
+          updatedAt: now
+        });
+      });
+    });
+    alert("✓ 已補綁給 " + hit.name + "\n\n累積消費 $" + newSpent.toLocaleString() + "　消費次數 " + newVisits + " 次");
+  }
 
   var ds = useState(today); var viewDate = ds[0], setViewDate = ds[1];
   var exs = useState(null); var expandNo = exs[0], setExpandNo = exs[1];
@@ -5099,7 +5169,19 @@ function OrdersDrawer(props) {
                       </span>
                     </div>
                     <div style={{display:"flex",alignItems:"center",gap:8}}>
-                      <span style={{fontSize:12,color:"#2a2520"}}>{o.member}</span>
+                      {(isPaid && (!o.member || o.member === "—")) ? (
+                        <button onClick={function(e){ e.stopPropagation(); bindMember(o); }}
+                          title="這筆結帳時沒記到會員，可以事後補綁"
+                          style={{fontSize:10,fontWeight:700,border:"1px solid #a0527a",background:"#fff",
+                            color:"#a0527a",borderRadius:5,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>
+                          ＋ 補綁會員
+                        </button>
+                      ) : (
+                        <span style={{fontSize:12,color:"#2a2520"}}>
+                          {o.member}
+                          {o.memberBoundAt && <span style={{fontSize:9,color:"#a0527a",marginLeft:4}}>（補綁）</span>}
+                        </span>
+                      )}
                       {renderPayBadge(o.payment)}
                       {o.discount>0 && <span style={{fontSize:10,color:"#d0552f"}}>-{o.discount}%</span>}
                       <span style={{fontSize:10,color:"#9a968e"}}>{o.items||0}種 {o.qty||0}件</span>
@@ -5224,6 +5306,7 @@ function MembersDrawer(props) {
   var fs = useState(EMPTY_FORM); var form = fs[0], setForm = fs[1];
   var rls = useState(false); var showRules = rls[0], setShowRules = rls[1];
   var bds = useState(false); var onlyBirthday = bds[0], setOnlyBirthday = bds[1];
+  var nws = useState(""); var newRange = nws[0], setNewRange = nws[1];   // "" / "today" / "7d" / "30d"
   var nms = useState(null); var noteRows = nms[0], setNoteRows = nms[1];
   var dps = useState(null); var dupGroups = dps[0], setDupGroups = dps[1];
 
@@ -5534,6 +5617,30 @@ function MembersDrawer(props) {
   var data = members.filter(function(m){ return m.name.indexOf(q)>=0 || m.phone.indexOf(q)>=0; });
   if (onlyBirthday) data = data.filter(function(m){ return isBirthdayMonth(m.birthday); });
   var birthdayCount = members.filter(function(m){ return isBirthdayMonth(m.birthday); }).length;
+
+  // 依建檔日期找新會員。系統一直有存 joinDate，只是以前沒地方查。
+  function daysAgoStr(n) {
+    var d = new Date(); d.setDate(d.getDate() - n);
+    return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+  }
+  var todayStr = daysAgoStr(0);
+  function inNewRange(m, range) {
+    var j = String(m.joinDate || "").slice(0,10);
+    if (!j) return false;
+    if (range === "today") return j === todayStr;
+    if (range === "7d")    return j >= daysAgoStr(6);
+    if (range === "30d")   return j >= daysAgoStr(29);
+    return true;
+  }
+  var newCounts = {
+    today: members.filter(function(m){ return inNewRange(m,"today"); }).length,
+    d7:    members.filter(function(m){ return inNewRange(m,"7d"); }).length,
+    d30:   members.filter(function(m){ return inNewRange(m,"30d"); }).length
+  };
+  if (newRange) {
+    data = data.filter(function(m){ return inNewRange(m, newRange); })
+               .sort(function(a,z){ return String(z.joinDate||"").localeCompare(String(a.joinDate||"")); });
+  }
   function setF(k,v){ setForm(function(f){ var n=Object.assign({},f); n[k]=v; return n; }); }
 
   var editPanelRef = useRef(null);
@@ -5840,6 +5947,18 @@ function MembersDrawer(props) {
           style={{background:"none",border:"1px solid #2e2a22",borderRadius:6,padding:"7px 10px",color:"#7a7068",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>
           等級規則
         </button>
+        {[{k:"today",t:"今天",n:newCounts.today},{k:"7d",t:"近7天",n:newCounts.d7},{k:"30d",t:"近30天",n:newCounts.d30}].map(function(o){
+          var on = newRange === o.k;
+          return (
+            <button key={o.k} onClick={function(){ setNewRange(on ? "" : o.k); }}
+              title={"依建檔日期篩選新加入的會員"}
+              style={{background:on?"#2a7a4a":"none",border:"1px solid #2a7a4a",borderRadius:6,
+                padding:"7px 9px",color:on?"#fff":"#2a7a4a",fontSize:11,
+                fontWeight:on?700:400,cursor:"pointer",whiteSpace:"nowrap"}}>
+              ✦ {o.t}{o.n ? " " + o.n : ""}
+            </button>
+          );
+        })}
         <button onClick={function(){ setOnlyBirthday(!onlyBirthday); }}
           title="只看這個月生日的會員"
           style={{background:onlyBirthday?"#a0527a":"none",border:"1px solid #a0527a",borderRadius:6,
@@ -6136,6 +6255,14 @@ function MembersDrawer(props) {
                   <div><div style={{fontSize:10,color:"#9a968e"}}>大額次數</div><div style={{fontSize:13,color:"#2a2520",fontWeight:600}}>{m.highCount||0} 次</div></div>
                 </div>
                 {next && <div style={{marginTop:6,fontSize:10,color:"#aaA69e"}}>{next}</div>}
+                {m.joinDate && (
+                  <div style={{marginTop:4,fontSize:10,
+                    color: String(m.joinDate).slice(0,10)===todayStr ? "#2a7a4a" : "#aaA69e",
+                    fontWeight: String(m.joinDate).slice(0,10)===todayStr ? 700 : 400}}>
+                    建檔 {String(m.joinDate).slice(0,10)}
+                    {String(m.joinDate).slice(0,10)===todayStr ? "（今天）" : ""}
+                  </div>
+                )}
                 {(m.birthday || m.address) && (
                   <div style={{marginTop:5,display:"flex",gap:12,flexWrap:"wrap",fontSize:10,color:"#9a968e"}}>
                     {m.birthday && <span>🎂 {m.birthday}{isBirthdayMonth(m.birthday) ? "（本月壽星）" : ""}</span>}
@@ -16509,7 +16636,7 @@ function POSSystem() {
           <div style={{flex:1,overflow:"hidden",padding:"16px 20px",display:"flex",flexDirection:"column"}}>
             {activeTab==="catalog"   && <CatalogPanel products={sharedProducts} setSharedProducts={saveProducts} currentStaff={currentStaff} isManager={isManager} sharedStocks={sharedStocks} setSharedStocks={saveStocks} sharedStockLog={storeStockLog} sharedAddLog={sharedAddLog} currentStore={currentStore} storeList={storeList} purchases={purchases} bundles={bundles} setBundles={saveBundles} orders={orders}
               onOpenAudit={function(){ setShowAudit(true); }}/>}
-            {activeTab==="orders"    && <OrdersDrawer orders={storeOrders} setOrders={saveOrders} setSharedStocks={saveStocks} sharedStocks={sharedStocks} sharedAddLog={sharedAddLog}/>}
+            {activeTab==="orders"    && <OrdersDrawer orders={storeOrders} setOrders={saveOrders} setSharedStocks={saveStocks} sharedStocks={sharedStocks} sharedAddLog={sharedAddLog} members={members} setMembers={saveMembers} currentStaff={currentStaff}/>}
             {activeTab==="members"   && <MembersDrawer members={members} setMembers={saveMembers} currentStore={currentStore} storeList={storeList} orders={storeOrders}/>}
             {activeTab==="purchase"  && <PurchasePanel purchases={storePurchases} setPurchases={savePurchases} products={sharedProducts} currentStaff={currentStaff} isManager={isManager} sharedStocks={sharedStocks} setSharedStocks={saveStocks} setSharedProducts={saveProducts} sharedAddLog={sharedAddLog}/>}
             {activeTab==="analytics" && isManager && <AnalyticsDrawer orders={storeOrders} allOrders={orders} products={sharedProducts} members={members} storeList={storeList} currentStore={currentStore}/>}
