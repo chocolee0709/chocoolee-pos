@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261220-1459 */window.__BUILD_VERSION="20261220-1459";</script>
+  <script>/* __BUILD_VERSION__:20261223-1113 */window.__BUILD_VERSION="20261223-1113";</script>
 </head>
 <body>
 
@@ -10412,6 +10412,109 @@ function ShipmentPanel(props) {
     if (window.showToast) window.showToast("已出貨 " + sh.no + "，共 " + qty + " 件", false);
   }
 
+  // ── 匯出出貨單 Excel（含商品圖片）────────────────────────────
+  // 用 ExcelJS 才能把圖嵌進儲存格；XLSX 那套做不到。
+  function exportShipmentExcel(sh) {
+    if (!window.ExcelJS) { alert("匯出元件還沒載入，請稍候再試"); return; }
+    var dest = destOf(sh.siteId) || {};
+    var wb = new window.ExcelJS.Workbook();
+    var ws = wb.addWorksheet("出貨單 " + sh.no);
+
+    ws.columns = [
+      {width:5}, {width:11}, {width:13}, {width:30},
+      {width:10}, {width:9}, {width:9}, {width:9}
+    ];
+
+    ws.mergeCells("A1:H1");
+    ws.getCell("A1").value = "出 貨 單";
+    ws.getCell("A1").font = {size:18, bold:true};
+    ws.getCell("A1").alignment = {horizontal:"center"};
+    ws.getRow(1).height = 30;
+
+    ws.mergeCells("A2:H2");
+    ws.getCell("A2").value = "巧克莉莉選物店 CHOCOOLEE　·　單號 " + sh.no;
+    ws.getCell("A2").alignment = {horizontal:"center"};
+    ws.getCell("A2").font = {size:10, color:{argb:"FF7A7068"}};
+
+    ws.getCell("A4").value = "出貨對象";  ws.getCell("B4").value = dest.name || "";
+    ws.getCell("A5").value = "地址";      ws.getCell("B5").value = dest.addr || dest.address || "";
+    ws.getCell("E4").value = "出貨日期";  ws.getCell("F4").value = sh.date || "";
+    ws.getCell("E5").value = "簽核";      ws.getCell("F5").value = sh.approvedBy || sh.shippedBy || "";
+    ["A4","A5","E4","E5"].forEach(function(c){ ws.getCell(c).font = {bold:true, size:10}; });
+
+    var hdr = ["#","圖片","貨號","品名","售價","販售","樣品","合計"];
+    var hr = ws.addRow([]); // 空一列
+    var headRow = ws.addRow(hdr);
+    headRow.eachCell(function(cell){
+      cell.font = {bold:true, size:10};
+      cell.alignment = {horizontal:"center", vertical:"middle"};
+      cell.fill = {type:"pattern", pattern:"solid", fgColor:{argb:"FFF5F2EC"}};
+      cell.border = {top:{style:"thin"},left:{style:"thin"},bottom:{style:"thin"},right:{style:"thin"}};
+    });
+
+    var imgCount = 0;
+    (sh.items||[]).forEach(function(it, i){
+      var pd = productById[String(it.id)] || {};
+      var qty = Number(it.qty)||0, smp = Number(it.sampleQty)||0;
+      var row = ws.addRow([
+        i+1, "", it.sku||pd.sku||"", it.name||pd.name||"",
+        Number(it.price)||Number(pd.price)||0, qty, smp, qty+smp
+      ]);
+      row.height = 54;      // 留高度給圖片
+      row.eachCell(function(cell, col){
+        cell.alignment = {horizontal: (col===4 ? "left" : "center"), vertical:"middle"};
+        cell.border = {top:{style:"thin"},left:{style:"thin"},bottom:{style:"thin"},right:{style:"thin"}};
+        if (col===8) cell.font = {bold:true};
+      });
+
+      // 嵌入商品圖片
+      try {
+        var src = resolveProductImage(pd);
+        if (src && src.indexOf("data:") === 0) {
+          var ext = src.indexOf("image/png") >= 0 ? "png" : "jpeg";
+          var id = wb.addImage({ base64: src.split(",")[1], extension: ext });
+          ws.addImage(id, {
+            tl: { col: 1.1, row: row.number - 1 + 0.08 },
+            ext: { width: 62, height: 62 }
+          });
+          imgCount++;
+        }
+      } catch(e) {}
+    });
+
+    var sumF = function(f){ return (sh.items||[]).reduce(function(a,it){ return a + (Number(it[f])||0); }, 0); };
+    var foot = ws.addRow(["", "", "", "合計", "", sumF("qty"), sumF("sampleQty"), totalQty(sh)]);
+    foot.eachCell(function(cell){
+      cell.font = {bold:true};
+      cell.alignment = {horizontal:"center", vertical:"middle"};
+      cell.fill = {type:"pattern", pattern:"solid", fgColor:{argb:"FFFAF9F7"}};
+      cell.border = {top:{style:"thin"},left:{style:"thin"},bottom:{style:"thin"},right:{style:"thin"}};
+    });
+
+    ws.addRow([]);
+    var sign = ws.addRow(["出貨人簽章","","","","收貨人簽章","","",""]);
+    sign.height = 42;
+    ws.mergeCells("A" + sign.number + ":C" + sign.number);
+    ws.mergeCells("E" + sign.number + ":H" + sign.number);
+    [sign.getCell(1), sign.getCell(5)].forEach(function(c){
+      c.alignment = {horizontal:"left", vertical:"bottom"};
+      c.border = {bottom:{style:"thin"}};
+      c.font = {size:10, color:{argb:"FF7A7068"}};
+    });
+
+    wb.xlsx.writeBuffer().then(function(buf){
+      var blob = new Blob([buf], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url; a.download = "出貨單_" + sh.no + "_" + (dest.name||"") + ".xlsx";
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      if (imgCount === 0) {
+        alert("已匯出，但這張單的商品都沒有照片。\n\n照片要先同步下來才會出現在檔案裡。");
+      }
+    }).catch(function(){ alert("匯出失敗，請再試一次"); });
+  }
+
   function printShipment(sh) {
     var site = destOf(sh.siteId) || {};
     var rows = (sh.items||[]).map(function(it, i){
@@ -10442,6 +10545,11 @@ function ShipmentPanel(props) {
       + '.sign{display:flex;gap:30px;margin-top:34px;font-size:12px}'
       + '.sign div{flex:1;border-top:1px solid #2a2520;padding-top:7px;color:#7a7068}'
       + '@media print{body{padding:0}}'
+      + '.toolbar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;padding:12px;background:rgba(255,255,255,0.97);border-top:1px solid #ddd}'
+      + '.toolbar button{font-size:15px;font-weight:700;padding:11px 26px;border-radius:9px;border:none;background:#2a7a4a;color:#fff;cursor:pointer;font-family:inherit}'
+      + '.toolbar button.x{background:#fff;color:#7a7068;border:1px solid #c9c4bc}'
+      + 'body{padding-bottom:76px}'
+      + '@media print{.toolbar{display:none !important}body{padding-bottom:0}}'
       + '</style></head><body>'
       + '<h1>出 貨 單</h1>'
       + '<div class="sub">巧克莉莉選物店 CHOCOOLEE　·　單號 ' + sh.no + '</div>'
@@ -10462,7 +10570,13 @@ function ShipmentPanel(props) {
       +   '<td style="text-align:center">' + sum("sampleQty") + '</td>'
       +   '<td style="text-align:center">' + totalQty(sh) + '</td></tr></tfoot></table>'
       + '<div class="sign"><div>出貨人簽章</div><div>收貨人簽章</div></div>'
-      + '<scr' + 'ipt>window.onload=function(){window.print();}</scr' + 'ipt>'
+      // iPad 上這是新開的分頁，列印完沒有返回的路。放一條工具列（列印時自動隱藏），
+      // 關不掉的話只能自己去切分頁，很不方便。
+      + '<div class="toolbar">'
+      +   '<button onclick="window.print()">🖨 列印</button>'
+      +   '<button class="x" onclick="window.close(); setTimeout(function(){ document.body.innerHTML=\'<div style=&quot;padding:40px;text-align:center;font-size:15px;color:#7a7068&quot;>已結束列印，請關閉這個分頁</div>\'; }, 300);">✕ 關閉</button>'
+      + '</div>'
+      + '<scr' + 'ipt>window.onload=function(){ setTimeout(function(){ window.print(); }, 300); }</scr' + 'ipt>'
       + '</body></html>';
     var w = window.open("", "_blank");
     if (!w) { alert("瀏覽器擋掉了列印視窗，請允許彈出視窗後再試"); return; }
@@ -10612,6 +10726,11 @@ function ShipmentPanel(props) {
                     <button onClick={function(){ printShipment(sh); }}
                       style={{padding:"8px 15px",borderRadius:7,border:"1px solid #d8d4cc",background:"#fff",
                         color:"#5a5048",fontSize:12,cursor:"pointer"}}>🖨 列印出貨單</button>
+
+                    <button onClick={function(){ exportShipmentExcel(sh); }}
+                      title="匯出 Excel，每一列附上商品照片"
+                      style={{padding:"8px 15px",borderRadius:7,border:"1px solid #2a7a4a",background:"#fff",
+                        color:"#2a7a4a",fontSize:12,fontWeight:700,cursor:"pointer"}}>↓ 匯出 Excel（含圖）</button>
 
                     {sh.status !== "shipped" && (
                       <button onClick={function(){ setEditing(JSON.parse(JSON.stringify(sh))); }}
