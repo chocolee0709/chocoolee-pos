@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261223-1113 */window.__BUILD_VERSION="20261223-1113";</script>
+  <script>/* __BUILD_VERSION__:20261225-1507 */window.__BUILD_VERSION="20261225-1507";</script>
 </head>
 <body>
 
@@ -4832,7 +4832,15 @@ function OrdersDrawer(props) {
     if (!setOrders) return;
     // 找到該訂單，退回庫存
     var theOrder = orders.find(function(o){ return o.no === no; });
-    if (theOrder && theOrder.cartSnapshot && setSharedStocks) {
+    // 當初沒扣成功的訂單不能退回庫存，否則會憑空多出數量。
+    // stockApplied 是結帳時驗證寫入後才蓋的；舊訂單沒這個欄位，
+    // 視為有扣（undefined ≠ false），維持原本行為。
+    if (theOrder && theOrder.stockApplied === false) {
+      alert("這筆訂單當初沒有扣成功庫存（結帳時空間不足），\n"
+          + "所以取消時也不會退回庫存，避免數量憑空增加。\n\n"
+          + "訂單狀態會照常改成" + (type==="cancel"?"取消":"退貨") + "。");
+    }
+    if (theOrder && theOrder.cartSnapshot && setSharedStocks && theOrder.stockApplied !== false) {
       // 組合商品要拆開，逐個成分退回
       var restoreLines = [];
       theOrder.cartSnapshot.forEach(function(it){ restoreLines = restoreLines.concat(expandForStock(it)); });
@@ -10337,7 +10345,9 @@ function ShipmentPanel(props) {
       return st ? { kind:"store", code:code, name:st.name } : null;
     }
     var site = (props.sites||[]).find(function(s){ return String(s.id)===sid; });
-    return site ? { kind:"site", id:site.id, name:site.name, addr:site.address } : null;
+    return site ? { kind:"site", id:site.id, name:site.name,
+                    addr:site.address||"", recipient:site.recipient||"",
+                    phone:site.phone||"", contact:site.contact||"" } : null;
   }
 
   // 確認出貨：這時候才真的扣本店庫存
@@ -10436,11 +10446,17 @@ function ShipmentPanel(props) {
     ws.getCell("A2").alignment = {horizontal:"center"};
     ws.getCell("A2").font = {size:10, color:{argb:"FF7A7068"}};
 
-    ws.getCell("A4").value = "出貨對象";  ws.getCell("B4").value = dest.name || "";
-    ws.getCell("A5").value = "地址";      ws.getCell("B5").value = dest.addr || dest.address || "";
+    ws.getCell("A4").value = "寄件地址";  ws.mergeCells("B4:D4");
+    ws.getCell("B4").value = dest.addr || "";
+    ws.getCell("A5").value = "收件人";    ws.mergeCells("B5:D5");
+    ws.getCell("B5").value = (dest.recipient ? dest.recipient + " 收" : (dest.name || ""))
+                           + (dest.phone ? "　電話：" + dest.phone : "");
+    ws.getCell("A6").value = "出貨對象";  ws.getCell("B6").value = dest.name || "";
     ws.getCell("E4").value = "出貨日期";  ws.getCell("F4").value = sh.date || "";
     ws.getCell("E5").value = "簽核";      ws.getCell("F5").value = sh.approvedBy || sh.shippedBy || "";
-    ["A4","A5","E4","E5"].forEach(function(c){ ws.getCell(c).font = {bold:true, size:10}; });
+    ws.getCell("E6").value = "聯絡人";    ws.getCell("F6").value = dest.contact || "";
+    ["A4","A5","A6","E4","E5","E6"].forEach(function(c){ ws.getCell(c).font = {bold:true, size:10}; });
+    ["B4","B5"].forEach(function(c){ ws.getCell(c).font = {size:11}; });
 
     var hdr = ["#","圖片","貨號","品名","售價","販售","樣品","合計"];
     var hr = ws.addRow([]); // 空一列
@@ -10516,7 +10532,7 @@ function ShipmentPanel(props) {
   }
 
   function printShipment(sh) {
-    var site = destOf(sh.siteId) || {};
+    var dest = destOf(sh.siteId) || {};
     var rows = (sh.items||[]).map(function(it, i){
       var p = productById[String(it.id)] || {};
       return '<tr>'
@@ -10545,6 +10561,9 @@ function ShipmentPanel(props) {
       + '.sign{display:flex;gap:30px;margin-top:34px;font-size:12px}'
       + '.sign div{flex:1;border-top:1px solid #2a2520;padding-top:7px;color:#7a7068}'
       + '@media print{body{padding:0}}'
+      + '.ship-to{border:2px solid #2a2520;border-radius:6px;padding:13px 16px;margin:16px 0 12px;max-width:380px}'
+      + '.ship-to-t{font-size:10px;color:#7a7068;letter-spacing:2px;margin-bottom:6px}'
+      + '.ship-to-l{font-size:14px;line-height:1.75;color:#2a2520}'
       + '.toolbar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;padding:12px;background:rgba(255,255,255,0.97);border-top:1px solid #ddd}'
       + '.toolbar button{font-size:15px;font-weight:700;padding:11px 26px;border-radius:9px;border:none;background:#2a7a4a;color:#fff;cursor:pointer;font-family:inherit}'
       + '.toolbar button.x{background:#fff;color:#7a7068;border:1px solid #c9c4bc}'
@@ -10553,10 +10572,17 @@ function ShipmentPanel(props) {
       + '</style></head><body>'
       + '<h1>出 貨 單</h1>'
       + '<div class="sub">巧克莉莉選物店 CHOCOOLEE　·　單號 ' + sh.no + '</div>'
+      // 寄件資訊單獨一塊：寄貨時直接抄，不用另外去翻資料
+      + '<div class="ship-to">'
+      +   '<div class="ship-to-t">寄件資訊</div>'
+      +   '<div class="ship-to-l">' + (dest.name||"—") + '</div>'
+      +   (dest.addr ? '<div class="ship-to-l">' + dest.addr + '</div>' : '')
+      +   (dest.recipient ? '<div class="ship-to-l"><b>' + dest.recipient + ' 收</b></div>' : '')
+      +   (dest.phone ? '<div class="ship-to-l">電話：' + dest.phone + '</div>' : '')
+      + '</div>'
       + '<div class="box">'
-      +   '<div><b>寄售點</b>' + (site.name||"—") + '</div>'
-      +   '<div><b>地址</b>' + (site.address||"—") + '</div>'
-      +   '<div><b>聯絡人</b>' + (site.contact||"—") + '　' + (site.phone||"") + '</div>'
+      +   '<div><b>' + (dest.kind === "store" ? "出貨至分店" : "寄售點") + '</b>' + (dest.name||"—") + '</div>'
+      +   '<div><b>聯絡人</b>' + (dest.contact||"—") + '</div>'
       +   '<div><b>出貨日期</b>' + (sh.date||"—") + '</div>'
       +   (sh.note ? '<div><b>備註</b>' + sh.note + '</div>' : '')
       + '</div>'
@@ -11152,7 +11178,7 @@ function OutboundPanel(props) {
           <div style={{fontSize:12,color:"#9a968e"}}>
             自家商品寄放在其他店家販售。鋪貨會扣本店庫存，銷售由對方回報後手動登錄
           </div>
-          <button onClick={function(){ setSiteEdit({id:"S"+Date.now(), name:"", contact:"", phone:"", rate:30, note:"", active:true}); }}
+          <button onClick={function(){ setSiteEdit({id:"S"+Date.now(), name:"", contact:"", phone:"", address:"", recipient:"", rate:30, note:"", active:true}); }}
             style={{padding:"8px 16px",borderRadius:8,border:"none",background:"#b8910a",color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer",flexShrink:0}}>
             ＋ 新增寄售點
           </button>
@@ -11595,6 +11621,16 @@ function OutboundSiteEditor(props) {
         <div><label style={lbl}>對方抽成 %</label>
           <input style={inp} type="number" value={s.rate}
             onChange={function(e){ up({rate:Number(e.target.value)||0}); }}/></div>
+      </div>
+
+      {/* 寄件資訊：會印在出貨單表頭，寄貨時直接抄 */}
+      <div style={{display:"grid",gridTemplateColumns:"3fr 1fr",gap:10,marginTop:10}}>
+        <div><label style={lbl}>寄件地址</label>
+          <input style={inp} value={s.address||""} placeholder="例：台南市中西區中正路31號2樓"
+            onChange={function(e){ up({address:e.target.value}); }}/></div>
+        <div><label style={lbl}>收件人</label>
+          <input style={inp} value={s.recipient||""} placeholder="例：TORi BEAUTY"
+            onChange={function(e){ up({recipient:e.target.value}); }}/></div>
       </div>
 
       {/* 合約期間 */}
@@ -14088,6 +14124,32 @@ window.cleanStorage = function(onLog) {
   kill.forEach(function(k){ try { localStorage.removeItem(k); } catch(e){} });
   if (kill.length) say("已清除 " + kill.length + " 筆快取／備份");
 
+  // 2b) 超出保留月數的舊月份訂單。開機本來就不會載入它們，
+  //     留在本機只是佔空間；雲端有完整的，查舊月份會自動去拿。
+  try {
+    var keepM = (typeof getKeepMonths === "function") ? getKeepMonths() : 6;
+    var keepKeys = {};
+    var nowD = new Date();
+    for (var mi = 0; mi < keepM; mi++) {
+      var d2 = new Date(nowD.getFullYear(), nowD.getMonth() - mi, 1);
+      keepKeys["chocoolee-orders-" + d2.getFullYear() + "-" + String(d2.getMonth()+1).padStart(2,"0")] = true;
+    }
+    var oldKeys = [], oldBytes = 0;
+    for (var oi = 0; oi < localStorage.length; oi++) {
+      var ok = localStorage.key(oi);
+      if (!ok) continue;
+      if (ok.indexOf("chocoolee-orders-") !== 0) continue;
+      if (keepKeys[ok]) continue;
+      oldBytes += ((localStorage.getItem(ok)||"").length + ok.length) * 2;
+      oldKeys.push(ok);
+    }
+    oldKeys.forEach(function(k){ try { localStorage.removeItem(k); } catch(e){} });
+    if (oldKeys.length) {
+      say("已清除 " + oldKeys.length + " 個月的舊訂單（保留近 " + keepM + " 個月，雲端完整）約 "
+          + (oldBytes > 1048576 ? (oldBytes/1048576).toFixed(1)+" MB" : Math.round(oldBytes/1024)+" KB"));
+    }
+  } catch(e) {}
+
   // 3) 本機庫存異動明細：只有超過保留上限才裁，不要每次清理都砍
   //    （砍太兇會跟下載打架：下載存 2500、清理砍成 1500，資料永遠湊不齊）
   try {
@@ -14115,12 +14177,19 @@ window.autoCleanStorage = function(reason) {
     // 空間還夠就不動（存不下時由呼叫端強制，reason="quota"）
     if (pct < 75 && reason !== "quota") return false;
 
-    if (m.risk > 0) {
+    // 待推送時暫緩清理 —— 但存不下（quota）是例外。
+    // 空間滿的時候通常就是有東西沒推成功，若連這時都不清，
+    // 結帳會永遠失敗、店員卡在收銀台。要清的本來也只有快取和
+    // 可重新下載的東西（商品照片、備份），不會動到待推送的資料。
+    if (m.risk > 0 && reason !== "quota") {
       console.warn("[自動清理] 暫緩：還有 " + m.risk + " 筆資料待推送");
       if (window.showToast) {
         window.showToast("⚠️ 空間已用 " + pct + "%，但有 " + m.risk + " 筆資料待同步，請確認網路", true);
       }
       return false;
+    }
+    if (m.risk > 0) {
+      console.warn("[自動清理] 存不下了，照樣清快取（" + m.risk + " 筆待推送的資料不會被動到）");
     }
 
     var fmt = function(b){ return b > 1048576 ? (b/1048576).toFixed(1) + " MB" : Math.round(b/1024) + " KB"; };
@@ -15111,6 +15180,24 @@ function POSSystem() {
     loadOne("shiftlog",   setShiftLog);
     loadOne("bundles",    setBundles);
     loadOne("consignsites", setConsignSites);
+    // 林好商店的寄件資訊：這台裝置還沒有就補上，已經有的不覆蓋
+    setTimeout(function(){
+      setConsignSites(function(prev){
+        var arr = prev || [];
+        var changed = false;
+        var next = arr.map(function(st){
+          if (!st || String(st.name||"").indexOf("林好") < 0) return st;
+          if (st.address && st.recipient && st.phone) return st;
+          changed = true;
+          return Object.assign({}, st, {
+            address:   st.address   || "台南市中西區中正路31號2樓",
+            recipient: st.recipient || "TORi BEAUTY",
+            phone:     st.phone     || "06-221-6333"
+          });
+        });
+        return changed ? next : arr;
+      });
+    }, 1500);
     loadOne("consignlog",   setConsignLog);
     loadOne("shipments",    setShipments);
     loadOne("expenses",   setExpenses);
@@ -15740,6 +15827,28 @@ function POSSystem() {
       } catch(e2) { orderSaved = false; }
     }
     if (!orderSaved) {
+      // 最後一搏：把商品照片快取全部丟掉再存一次。
+      // 照片雲端都有、之後會自己補回來，但這筆帳不能掉。
+      try {
+        var dropped = 0;
+        for (var ki = localStorage.length - 1; ki >= 0; ki--) {
+          var kk = localStorage.key(ki);
+          if (kk && kk.indexOf("chocoolee-product-images") === 0) {
+            localStorage.removeItem(kk); dropped++;
+          }
+        }
+        if (dropped) console.warn("[結帳搶救] 丟掉 " + dropped + " 張商品照片快取");
+        var all3 = JSON.parse(localStorage.getItem("chocoolee-orders") || "[]");
+        all3.unshift(newOrder);
+        localStorage.setItem("chocoolee-orders", JSON.stringify(all3));
+        var chk3 = JSON.parse(localStorage.getItem("chocoolee-orders") || "[]");
+        orderSaved = chk3.some(function(o){ return o && o.no === orderNo; });
+        if (orderSaved && window.__reactSetters && window.__reactSetters.orders) {
+          window.__reactSetters.orders(chk3);
+        }
+      } catch(e3) { orderSaved = false; }
+    }
+    if (!orderSaved) {
       // 存不住就整筆中止，庫存一律不動——寧可重 key 一次，也不要帳貨不符
       alert("⚠️ 這筆訂單沒有存檔成功，已經中止，庫存沒有變動。\n\n"
           + "請重新整理頁面後再結一次（系統會自動清理空間）。\n"
@@ -15785,6 +15894,54 @@ function POSSystem() {
     });
     // 寫入庫存異動明細（saleLogs 已同步填充）
     if (sharedAddLog && saleLogs.length) sharedAddLog(saleLogs);
+
+    // 驗證庫存真的落到 localStorage。空間不足時 saveStocks 的寫入
+    // 是被 try/catch 吞掉的：畫面上看起來扣了（記憶體裡有），重整就變回沒扣，
+    // 之後取消訂單又會無條件加回去，庫存就憑空變多。
+    // 這裡等 React 把 updater 跑完（setTimeout 0）再對帳，對不上就記在訂單上。
+    (function(){
+      var expect = {};
+      stockLines.forEach(function(it){
+        if (it.main === "業外收入") return;
+        expect[it.id] = (expect[it.id] || 0) + it.qty;
+      });
+      if (!Object.keys(expect).length) return;
+      var baseline = {};
+      Object.keys(expect).forEach(function(k){
+        baseline[k] = stockSnapshot[k] !== undefined ? Number(stockSnapshot[k]) || 0 : 0;
+      });
+      setTimeout(function(){
+        var ok = true, badNames = [];
+        try {
+          var onDisk = JSON.parse(localStorage.getItem("chocoolee-stocks") || "{}");
+          Object.keys(expect).forEach(function(k){
+            var want = baseline[k] - expect[k];
+            var got  = onDisk[k] !== undefined ? Number(onDisk[k]) || 0 : 0;
+            if (got !== want) {
+              ok = false;
+              var ln = stockLines.find(function(x){ return String(x.id) === String(k); });
+              badNames.push((ln && ln.name) || k);
+            }
+          });
+        } catch(e) { ok = false; }
+        if (ok) return;
+        // 標記這筆沒扣成功，取消時才不會把庫存加回去
+        try {
+          setOrders(function(prev){
+            return (prev||[]).map(function(o){
+              if (!o || o.no !== orderNo) return o;
+              return Object.assign({}, o, { stockApplied: false, updatedAt: new Date().toISOString() });
+            });
+          });
+        } catch(e) {}
+        alert("⚠️ 這筆訂單存檔成功，但庫存沒有扣成功（儲存空間不足）。\n\n"
+            + "影響品項：" + badNames.slice(0,6).join("、")
+            + (badNames.length > 6 ? " 等 " + badNames.length + " 項" : "") + "\n\n"
+            + "這筆已標記「未扣庫存」，之後取消也不會把庫存加回去。\n"
+            + "請在「商品庫存」手動把這些品項調到正確數量，\n"
+            + "並盡快重新整理頁面讓系統清理空間。");
+      }, 0);
+    })();
 
     // Update member: add points, update lastVisit, update spent
     if (foundMember) {
