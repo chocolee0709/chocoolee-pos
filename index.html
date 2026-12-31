@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261231-1412 */window.__BUILD_VERSION="20261231-1412";</script>
+  <script>/* __BUILD_VERSION__:20261231-1648 */window.__BUILD_VERSION="20261231-1648";</script>
 </head>
 <body>
 
@@ -3841,7 +3841,7 @@ function BundleManager(props) {
     return c;
   }
 
-  if (editing) return <BundleEditor bundle={editing} products={products}
+  if (editing) return <BundleEditor bundle={editing} products={products} stocks={stocks}
     onSave={save} onCancel={function(){setEditing(null);}}/>;
 
   return (
@@ -3976,6 +3976,20 @@ function BundleManager(props) {
 // ── 組合編輯器 ───────────────────────────────────────────────────
 function BundleEditor(props) {
   var products = props.products || [];
+  var stocks   = props.stocks   || {};
+  // 跟商品庫存頁同一套取值方式：本店沒有就退回商品主檔的數字
+  function stkOf(p) {
+    if (!p) return 0;
+    return stocks[p.id] !== undefined ? (Number(stocks[p.id]) || 0) : (Number(p.stock) || 0);
+  }
+  // 庫存標籤：0 紅、1~3 橘、其餘灰
+  function StockTag(o) {
+    var n = o.n;
+    var col = n <= 0 ? "#b3261e" : (n <= 3 ? "#c2410c" : "#7a7068");
+    var bg  = n <= 0 ? "#fdeeec" : (n <= 3 ? "#fff4ec" : "#f5f4f0");
+    return <span style={{fontSize:11,color:col,background:bg,borderRadius:5,
+      padding:"2px 6px",whiteSpace:"nowrap"}}>庫存 {n}</span>;
+  }
   var bb = useState(props.bundle); var b = bb[0], setB = bb[1];
   var sq = useState(""); var q = sq[0], setQ = sq[1];      // 搜尋固定品項
   var sq2 = useState(""); var q2 = sq2[0], setQ2 = sq2[1]; // 搜尋可選品項
@@ -4173,6 +4187,10 @@ function BundleEditor(props) {
                     {p ? p.name : "（商品已刪除）"}
                     {p && <span style={{fontSize:11,color:"#9a968e"}}>　${(Number(p.price)||0).toLocaleString()}　成本 ${(Number(p.cost)||0).toLocaleString()}</span>}
                   </span>
+                  {p && <StockTag n={stkOf(p)}/>}
+                  {p && stkOf(p) < (Number(f.qty)||1) && (
+                    <span style={{fontSize:11,color:"#b3261e",whiteSpace:"nowrap"}}>不足</span>
+                  )}
                   <input type="number" value={f.qty} min="1" style={{width:58,padding:"4px 7px",fontSize:13,
                     border:"1px solid #e8e4de",borderRadius:6,textAlign:"center"}}
                     onChange={function(e){
@@ -4199,7 +4217,10 @@ function BundleEditor(props) {
                   style={{display:"block",width:"100%",textAlign:"left",padding:"8px 11px",border:"none",
                     borderBottom:"1px solid #f5f4f0",background:"#fff",cursor:"pointer",fontSize:13}}>
                   <span style={{fontFamily:"monospace",fontSize:11,color:"#aaA69e"}}>{p.sku}</span>　{p.name}
-                  <span style={{float:"right",color:"#b8910a"}}>${(Number(p.price)||0).toLocaleString()}</span>
+                  <span style={{float:"right",display:"inline-flex",alignItems:"center",gap:7}}>
+                    <StockTag n={stkOf(p)}/>
+                    <span style={{color:"#b8910a"}}>${(Number(p.price)||0).toLocaleString()}</span>
+                  </span>
                 </button>
               );
             })}
@@ -4279,8 +4300,11 @@ function BundleEditor(props) {
                         style={{display:"block",width:"100%",textAlign:"left",padding:"8px 11px",border:"none",
                           borderBottom:"1px solid #f5f4f0",background:on?"#fffcf4":"#fff",cursor:"pointer",fontSize:13}}>
                         <span style={{fontFamily:"monospace",fontSize:11,color:"#aaA69e"}}>{p.sku}</span>　{p.name}
-                        <span style={{float:"right",color:on?"#3a7a30":"#b8910a"}}>
-                          {on ? "✓ 已加入" : "$"+(Number(p.price)||0).toLocaleString()}
+                        <span style={{float:"right",display:"inline-flex",alignItems:"center",gap:7}}>
+                          <StockTag n={stkOf(p)}/>
+                          <span style={{color:on?"#3a7a30":"#b8910a"}}>
+                            {on ? "✓ 已加入" : "$"+(Number(p.price)||0).toLocaleString()}
+                          </span>
                         </span>
                       </button>
                     );
