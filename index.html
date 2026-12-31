@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261225-1507 */window.__BUILD_VERSION="20261225-1507";</script>
+  <script>/* __BUILD_VERSION__:20261231-1412 */window.__BUILD_VERSION="20261231-1412";</script>
 </head>
 <body>
 
@@ -3814,10 +3814,13 @@ function BundleManager(props) {
     if (!(Number(b.price) > 0)) { alert("請輸入組合售價"); return; }
     var hasContent = (b.fixedItems||[]).length > 0 || (b.choice && b.choice.count > 0);
     if (!hasContent) { alert("組合至少要有一個固定品項，或設定可挑選的品項"); return; }
+    // 一定要蓋時間戳：同步合併要靠它判斷誰比較新，
+    // 沒蓋的話雲端的舊陣列會把剛建好的組合整個洗掉。
+    var bb = Object.assign({}, b, { updatedAt: new Date().toISOString() });
     setBundles(function(prev){
       var arr = (prev||[]).slice();
-      var at = arr.findIndex(function(x){ return x.id === b.id; });
-      if (at >= 0) arr[at] = b; else arr.push(b);
+      var at = arr.findIndex(function(x){ return x.id === bb.id; });
+      if (at >= 0) arr[at] = bb; else arr.push(bb);
       return arr;
     });
     setEditing(null);
@@ -14922,7 +14925,28 @@ function POSSystem() {
       bundles:    function(val) {
         try {
           var arr = clean(val);
-          if (Array.isArray(arr)) setBundles(arr);
+          if (!Array.isArray(arr)) return;
+          // 原本是無條件整包覆蓋：剛建好的組合推送還在路上時，
+          // 雲端回來的舊陣列會把它直接洗掉（建好按儲存，過幾秒就不見了）。
+          // 改成以 id 合併，比 updatedAt 決定誰贏。
+          setBundles(function(prev){
+            var map = {};
+            arr.forEach(function(b){ if (b && b.id) map[String(b.id)] = b; });
+            var now = Date.now(), KEEP = 5 * 60 * 1000;
+            (prev||[]).forEach(function(b){
+              if (!b || !b.id) return;
+              var k = String(b.id), ex = map[k];
+              if (!ex) {
+                // 雲端還沒有這筆。剛存好的（5 分鐘內）保留，
+                // 久遠的視為別台刪掉的，不要復活。
+                var t = Date.parse(b.updatedAt || "") || 0;
+                if (now - t < KEEP) map[k] = b;
+                return;
+              }
+              if ((b.updatedAt||"") > (ex.updatedAt||"")) map[k] = b;
+            });
+            return Object.keys(map).map(function(k){ return map[k]; });
+          });
         } catch(e) {}
       },
       consignsites: function(val){
