@@ -35,7 +35,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-  <script>/* __BUILD_VERSION__:20261231-1648 */window.__BUILD_VERSION="20261231-1648";</script>
+  <script>/* __BUILD_VERSION__:20270102-0032 */window.__BUILD_VERSION="20270102-0032";</script>
 </head>
 <body>
 
@@ -79,6 +79,43 @@
 
 <script>
 (function(){ try { window.__NOSYNC = /[?&]nosync\b/.test(location.search); } catch(e) { window.__NOSYNC = false; } })();
+  // 救援模式原本只在開機時跳一個會消失的小提示。如果那個 ?nosync 網址
+  // 被加到主畫面，這台就會永遠不同步，而且畫面上完全看不出來。
+  // 改成掛一條不會消失的橫幅，並給一個一鍵結束的按鈕。
+  (function(){
+    if (!window.__NOSYNC) return;
+    function mount(){
+      if (document.getElementById("nosync-bar")) return;
+      var bar = document.createElement("div");
+      bar.id = "nosync-bar";
+      bar.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99999;background:#b3261e;"
+        + "color:#fff;font-size:13px;font-weight:700;padding:8px 12px;display:flex;"
+        + "align-items:center;justify-content:center;gap:12px;font-family:inherit;"
+        + "box-shadow:0 2px 6px rgba(0,0,0,0.25)";
+      var txt = document.createElement("span");
+      txt.textContent = "🛟 救援模式：這台只用本機資料，不會同步雲端";
+      var btn = document.createElement("button");
+      btn.textContent = "結束救援模式";
+      btn.style.cssText = "border:none;border-radius:7px;padding:5px 12px;font-size:12px;"
+        + "font-weight:700;background:#fff;color:#b3261e;cursor:pointer;font-family:inherit";
+      btn.onclick = function(){
+        if (!confirm("要結束救援模式、恢復正常同步嗎？\n\n"
+          + "結束後這台會開始和雲端同步。\n"
+          + "如果這台上有還沒同步出去的資料，請先用「匯入備份」旁邊的匯出功能存一份。")) return;
+        try {
+          var qs = (location.search || "").replace(/([?&])nosync\b=?[^&]*/g, "$1")
+                     .replace(/&&+/g, "&").replace(/[?&]$/, "");
+          location.href = location.pathname + (qs && qs !== "?" ? qs : "") + location.hash;
+        } catch(e) { location.href = location.pathname; }
+      };
+      bar.appendChild(txt); bar.appendChild(btn);
+      document.body.appendChild(bar);
+      // 橫幅會蓋住頂端，把內容往下推
+      try { document.body.style.paddingTop = "38px"; } catch(e) {}
+    }
+    if (document.body) mount();
+    else document.addEventListener("DOMContentLoaded", mount);
+  })();
 
 
   var FB      = "https://chocoolee-pos-default-rtdb.firebaseio.com";
@@ -573,6 +610,7 @@
         })
         .catch(function(e){
           console.warn("Firebase 載入失敗", e.message);
+          try { window.__lastSyncError = (e && e.message) ? String(e.message) : "未知錯誤"; } catch(_e) {}
           if(callback) callback(false);
         });
     });
@@ -589,7 +627,8 @@
     showToast("⏳ 正在從雲端載入資料...");
     fetchAllFromFirebase(function(ok){
       if (ok) showToast("☁️ 雲端資料載入完成");
-      else showToast("⚠️ 雲端載入失敗，使用本地資料", true);
+      else showToast("⚠️ 雲端載入失敗，使用本地資料"
+        + (window.__lastSyncError ? "（" + window.__lastSyncError + "）" : ""), true);
       if(callback) callback(ok);
     });
   };
